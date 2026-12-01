@@ -16,6 +16,7 @@ pnpm test:e2e       # Playwright
 pnpm typecheck && pnpm lint
 pnpm create-plugin <id> [--theme]
 pnpm sandbox        # deploy RacketClub-$USER to the dev AWS account
+pnpm sandbox reset  # empty its data and users (keeps the coach), no redeploy
 ```
 
 Before saying a task is done: `pnpm lint && pnpm typecheck && pnpm test` all pass, plus

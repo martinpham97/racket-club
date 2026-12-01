@@ -119,6 +119,16 @@ CDK's `Validations.of(construct).acknowledge()`; for IAM4/IAM5 use the granular 
 `TransactionConflict`; `bookSeat` retries those with backoff. Whether the emulator produces that
 code under contention isn't known, so the retry path gets its proof from the sandbox (task 0.6).
 
+### Resetting the sandbox
+
+`pnpm sandbox reset` (with the same `AWS_PROFILE` and `SANDBOX_NAME` as the deploy) takes the
+sandbox back to just-deployed in about 20 seconds: it empties the table and the uploads bucket
+and deletes every Cognito user except the coach, who keeps their password and MFA. The stack,
+Google sign-in setup (SSM and the identity provider) and the coach's temporary-password email
+are untouched. Deleting bookings emits `booking.cancelled`, so the table is emptied again until
+plugin hooks stop writing. Use it before re-testing sign-up or onboarding; `destroy` + `deploy`
+takes minutes and leaves the RETAIN table, bucket and user pool behind.
+
 ### Emulator behaviour to know
 
 - **SQS queue URLs look real** (`https://sqs.us-east-1.amazonaws.com/000000000000/<name>`). The
