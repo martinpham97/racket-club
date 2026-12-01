@@ -37,6 +37,7 @@ pnpm seed         # demo coach, 20 students, a term of classes, bookings and inv
 | `pnpm lint`               | Biome lint and format check                             |
 | `pnpm create-plugin <id>` | Scaffold a new plugin with tests                        |
 | `pnpm sandbox`            | Deploy a personal stack to your AWS account             |
+| `pnpm sandbox reset`      | Empty that stack's data and users, keeping the coach    |
 
 ### Repository layout
 

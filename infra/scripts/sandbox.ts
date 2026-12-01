@@ -1,13 +1,15 @@
 /**
- * pnpm sandbox [diff|deploy|destroy] [-- extra cdk args]
+ * pnpm sandbox [diff|deploy|destroy|reset] [-- extra cdk args]
  *
  * Builds the web app (the stack only uploads apps/web/dist if it exists), then runs cdk for your
  * own RacketClub-<name> stack. Uses your normal AWS credentials, e.g. AWS_PROFILE=racket-sandbox.
+ * `reset` empties the stack's data instead (see sandbox-reset.ts): seconds, not a redeploy.
  */
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sandboxName, sandboxStackName } from '../bin/sandbox';
+import { awsClients, resetSandbox } from './sandbox-reset';
 
 const infra = join(dirname(fileURLToPath(import.meta.url)), '..');
 const [action = 'deploy', ...rest] = process.argv.slice(2);
@@ -18,9 +20,13 @@ if (!name) {
   console.error('Set SANDBOX_NAME (or USER/USERNAME) to name your sandbox stack.');
   process.exit(2);
 }
-if (!['diff', 'deploy', 'destroy'].includes(action)) {
-  console.error('usage: pnpm sandbox [diff|deploy|destroy] [-- cdk args]');
+if (!['diff', 'deploy', 'destroy', 'reset'].includes(action)) {
+  console.error('usage: pnpm sandbox [diff|deploy|destroy|reset] [-- cdk args]');
   process.exit(2);
+}
+if (action === 'reset') {
+  await resetSandbox(awsClients(), sandboxStackName(name));
+  process.exit(0);
 }
 
 const run = (cmd: string, args: string[], cwd: string) => {
