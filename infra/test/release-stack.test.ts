@@ -6,7 +6,7 @@ import { ReleaseStack } from '../lib/release-stack';
 
 const make = () => {
   const app = new App();
-  const stack = new ReleaseStack(app, 'Releases', { repo: 'martinpham97/racket-club' });
+  const stack = new ReleaseStack(app, 'Releases', { subjectPrefix: 'repo:owner@1/name@2' });
   return { app, stack, template: Template.fromStack(stack) };
 };
 
@@ -43,8 +43,7 @@ describe('release stack', () => {
             Condition: {
               StringEquals: { 'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com' },
               StringLike: {
-                'token.actions.githubusercontent.com:sub':
-                  'repo:martinpham97/racket-club:ref:refs/tags/v*',
+                'token.actions.githubusercontent.com:sub': 'repo:owner@1/name@2:ref:refs/tags/v*',
               },
             },
           }),
@@ -61,7 +60,7 @@ describe('release stack', () => {
 
   it('passes cdk-nag (AwsSolutions)', () => {
     const app = new App();
-    new ReleaseStack(app, 'Releases', { repo: 'martinpham97/racket-club' });
+    new ReleaseStack(app, 'Releases', { subjectPrefix: 'repo:owner@1/name@2' });
     Validations.of(app).addPlugins(new AwsSolutionsChecks(app));
     expect(() => app.synth()).not.toThrow();
   });

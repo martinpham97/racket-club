@@ -12,8 +12,13 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import type { Construct } from 'constructs';
 
 export interface ReleaseStackProps extends StackProps {
-  /** owner/name of the GitHub repo whose version tags may publish. */
-  repo: string;
+  /**
+   * Start of the GitHub OIDC `sub` claim for the repo whose version tags may publish: what
+   * `gh api repos/<owner>/<name>/actions/oidc/customization/sub` reports as `sub_claim_prefix`.
+   * Repos with immutable subjects use `repo:<owner>@<ownerId>/<name>@<repoId>`, which a renamed or
+   * re-created repo can't match; older ones use `repo:<owner>/<name>`.
+   */
+  subjectPrefix: string;
 }
 
 /**
@@ -62,7 +67,7 @@ export class ReleaseStack extends Stack {
         StringEquals: { 'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com' },
         // Only workflows running for a version tag of this repo; branches and forks can't.
         StringLike: {
-          'token.actions.githubusercontent.com:sub': `repo:${props.repo}:ref:refs/tags/v*`,
+          'token.actions.githubusercontent.com:sub': `${props.subjectPrefix}:ref:refs/tags/v*`,
         },
       }),
     });
