@@ -12,11 +12,29 @@ so their students see the coach's brand.
 
 ## For coaches: deploy in one click
 
-1. Create an AWS account (choose the **Paid** plan; you still get the sign-up credits).
-2. Click **Launch Stack** (link published with each release), fill in your email and app name.
-3. Wait about 10 minutes, then open the link in the email and follow the setup wizard.
+**[Launch Stack in Sydney (ap-southeast-2)](https://ap-southeast-2.console.aws.amazon.com/cloudformation/home?region=ap-southeast-2#/stacks/quickcreate?templateURL=https%3A%2F%2Fracket-club-releases-ap-southeast-2.s3.ap-southeast-2.amazonaws.com%2Flatest%2Fracket-club.template.json&stackName=RacketClub)**: the latest release. Each
+[release](https://github.com/martinpham97/racket-club/releases) has its own link too.
 
-The Basic setup costs about US$1 a month for 100 students.
+1. **An AWS account.** Create one at aws.amazon.com and choose the **Paid** plan (you still get
+   the sign-up credits; the free plan can't run this app).
+2. **Ask AWS to enable CloudFront**, if the account is new. New accounts are often blocked from
+   creating CloudFront (the service that serves your app) until AWS Support verifies them, and
+   the deploy then fails with _"Your account must be verified before you can add new CloudFront
+   resources"_. To avoid that: in the AWS console, open **Support → Create case → Account and
+   billing**, and ask them to enable CloudFront for your account. It can take a day or two.
+   If a deploy has already failed this way, delete the failed `RacketClub` stack first, then
+   deploy again once AWS confirms.
+3. **Click Launch Stack** above while signed in to your account. Fill in your app name and your
+   email, tick _"I acknowledge that AWS CloudFormation might create IAM resources"_, and click
+   **Create stack**.
+4. **Wait about 10 minutes**, until the stack shows `CREATE_COMPLETE`. You get two emails: a
+   temporary password, and an AWS alerts subscription to confirm.
+5. **Open your app**: the link is on the stack's **Outputs** tab (`AppUrl`). Sign in with your
+   email and the temporary password, choose a new password and set up an authenticator app.
+   Then follow the setup steps in the app (Google sign-in for your students, and so on).
+
+The Basic setup costs about US$1 a month for 100 students. Your data stays in your account:
+deleting the stack keeps the database, uploads and user accounts.
 
 ## For developers
 
