@@ -1,4 +1,5 @@
 import { App, Aws, CliCredentialsStackSynthesizer } from 'aws-cdk-lib';
+import { NightlyStack } from '../lib/nightly-stack';
 import { RacketClubStack } from '../lib/racket-club-stack';
 import { ReleaseStack } from '../lib/release-stack';
 import { sandboxName, sandboxStackName } from './sandbox';
@@ -32,9 +33,13 @@ if (sandbox && !release) {
   });
 }
 
+// martinpham97/racket-club, by owner and repo id (the repo uses immutable OIDC subjects).
+const subjectPrefix = 'repo:martinpham97@30434080/racket-club@1466007654';
+
 // The public release bucket and publishing role (one per release region), in the project's
 // AWS account: `cdk deploy RacketClubReleases`.
-new ReleaseStack(app, 'RacketClubReleases', {
-  // martinpham97/racket-club, by owner and repo id (the repo uses immutable OIDC subjects).
-  subjectPrefix: 'repo:martinpham97@30434080/racket-club@1466007654',
-});
+new ReleaseStack(app, 'RacketClubReleases', { subjectPrefix });
+
+// Roles for the nightly Launch Stack test (.github/workflows/nightly.yml). For now in the same
+// account as the releases, which must be deployed first (it creates the GitHub OIDC provider).
+new NightlyStack(app, 'RacketClubNightly', { subjectPrefix });

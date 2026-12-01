@@ -1,0 +1,62 @@
+name: Nightly Launch Stack
+
+# Deploys the newest published release (pre-releases included) exactly as a coach would, from
+# its public template, smoke-tests it over HTTPS, then deletes it and what it retains (task 0.7).
+# Runs once the repository variable NIGHTLY_ROLE_ARN is set (output of RacketClubNightly).
+on:
+  schedule:
+    - cron: "0 16 * * *" # 02:00-03:00 in Sydney
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to test (default: the newest release)"
+        required: false
+
+concurrency:
+  group: nightly-launch-stack # one RacketClub-nightly stack at a time
+
+env:
+  RELEASE_REGION: ap-southeast-2
+  RELEASE_BUCKET: racket-club-releases-ap-southeast-2
+
+jobs:
+  launch-stack:
+    if: vars.NIGHTLY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC -> the nightly deployer role
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Pick the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          tag="${TAG:-$(gh release list --limit 1 --json tagName --jq '.[0].tagName')}"
+          echo "Testing $tag"
+          echo "TEMPLATE_URL=https://$RELEASE_BUCKET.s3.$RELEASE_REGION.amazonaws.com/$tag/racket-club.template.json" >> "$GITHUB_ENV"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.NIGHTLY_ROLE_ARN }}
+          aws-region: ${{ env.RELEASE_REGION }}
+          role-duration-seconds: 7200
+      - name: Deploy the release template
+        working-directory: infra
+        env:
+          NIGHTLY_COACH_EMAIL: ${{ vars.NIGHTLY_COACH_EMAIL }}
+        run: pnpm exec tsx scripts/nightly.ts deploy "$TEMPLATE_URL"
+      - name: Smoke test over HTTPS
+        working-directory: infra
+        run: pnpm exec tsx scripts/nightly.ts smoke
+      - name: Delete the stack and what it retains
+        if: always()
+        working-directory: infra
+        run: pnpm exec tsx scripts/nightly.ts teardown
