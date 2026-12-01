@@ -55,7 +55,7 @@ jobs:
         if: vars.RELEASE_ROLE_ARN != ''
         working-directory: infra
         # Exactly what was checked above: the synthesized cloud assembly, not a new synth.
-        run: pnpm exec cdk publish-assets RacketClub --app cdk.out
+        run: pnpm exec cdk publish-assets RacketClub --app cdk.out --unstable=publish-assets
       - name: Publish the template
         if: vars.RELEASE_ROLE_ARN != ''
         run: |

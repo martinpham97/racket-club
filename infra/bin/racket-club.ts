@@ -34,4 +34,7 @@ if (sandbox && !release) {
 
 // The public release bucket and publishing role (one per release region), in the project's
 // AWS account: `cdk deploy RacketClubReleases`.
-new ReleaseStack(app, 'RacketClubReleases', { repo: 'martinpham97/racket-club' });
+new ReleaseStack(app, 'RacketClubReleases', {
+  // martinpham97/racket-club, by owner and repo id (the repo uses immutable OIDC subjects).
+  subjectPrefix: 'repo:martinpham97@30434080/racket-club@1466007654',
+});
