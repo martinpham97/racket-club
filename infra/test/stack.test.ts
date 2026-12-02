@@ -54,10 +54,16 @@ describe('auth', () => {
     });
   });
 
-  it('requires MFA (authenticator app) for password accounts', () => {
+  it('requires MFA (authenticator app) unless the coach turns it off on the deploy form', () => {
+    template.hasParameter('AdminMfa', { Default: 'Required', AllowedValues: ['Required', 'Off'] });
+    template.hasCondition('MfaRequired', {
+      'Fn::Equals': [{ Ref: 'AdminMfa' }, 'Required'],
+    });
     template.hasResourceProperties('AWS::Cognito::UserPool', {
-      MfaConfiguration: 'ON',
-      EnabledMfas: ['SOFTWARE_TOKEN_MFA'],
+      MfaConfiguration: { 'Fn::If': ['MfaRequired', 'ON', 'OFF'] },
+      EnabledMfas: {
+        'Fn::If': ['MfaRequired', ['SOFTWARE_TOKEN_MFA'], { Ref: 'AWS::NoValue' }],
+      },
     });
   });
 

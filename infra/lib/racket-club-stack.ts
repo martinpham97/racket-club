@@ -80,6 +80,14 @@ export class RacketClubStack extends Stack {
       description: 'Advanced only: where error alerts are sent (leave empty to use CoachEmail).',
     });
 
+    const adminMfa = new CfnParameter(this, 'AdminMfa', {
+      type: 'String',
+      allowedValues: ['Required', 'Off'],
+      default: 'Required',
+      description:
+        'Required (recommended): you and your staff confirm each sign-in with an authenticator app, set up at your first sign-in. Off: password only. You can turn it off later by updating the stack, but not back on.',
+    });
+
     const isAdvanced = new CfnCondition(this, 'IsAdvanced', {
       expression: Fn.conditionEquals(setupMode.valueAsString, 'Advanced'),
     });
@@ -87,7 +95,7 @@ export class RacketClubStack extends Stack {
       'AWS::CloudFormation::Interface': {
         ParameterGroups: [
           { Label: { default: 'Your app' }, Parameters: ['AppName', 'CoachEmail'] },
-          { Label: { default: 'Setup' }, Parameters: ['SetupMode', 'AlertEmail'] },
+          { Label: { default: 'Setup' }, Parameters: ['SetupMode', 'AlertEmail', 'AdminMfa'] },
         ],
       },
     };
@@ -137,14 +145,30 @@ export class RacketClubStack extends Stack {
         requireSymbols: true,
       },
       autoVerify: { email: true },
-      // Required, because managed login only offers MFA setup when it is: the coach and staff
-      // must use it (docs/design.md). It applies to password accounts only; Cognito doesn't
-      // apply MFA to Google sign-ins, so it only affects students using the email fallback.
+      // Required by default (AdminMfa below can turn it off). Not "optional": managed login
+      // only offers MFA setup when it is required. It applies to password accounts only;
+      // Cognito doesn't apply MFA to Google sign-ins, so for students it only affects the
+      // email fallback.
       mfa: cognito.Mfa.REQUIRED,
       mfaSecondFactor: { sms: false, otp: true },
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
       removalPolicy: RemovalPolicy.RETAIN,
     });
+    // The coach's choice on the deploy form. Cognito can't turn required MFA on for an existing
+    // pool (UpdateUserPool refuses), so Off -> Required needs a new pool; Required -> Off works.
+    const mfaRequired = new CfnCondition(this, 'MfaRequired', {
+      expression: Fn.conditionEquals(adminMfa.valueAsString, 'Required'),
+    });
+    const cfnUserPool = userPool.node.defaultChild as cognito.CfnUserPool;
+    cfnUserPool.addPropertyOverride(
+      'MfaConfiguration',
+      Fn.conditionIf(mfaRequired.logicalId, 'ON', 'OFF'),
+    );
+    cfnUserPool.addPropertyOverride(
+      'EnabledMfas',
+      Fn.conditionIf(mfaRequired.logicalId, ['SOFTWARE_TOKEN_MFA'], Aws.NO_VALUE),
+    );
+
     for (const group of ['owner', 'staff', 'student']) {
       new cognito.CfnUserPoolGroup(this, `Group-${group}`, {
         userPoolId: userPool.userPoolId,
@@ -477,10 +501,17 @@ export class RacketClubStack extends Stack {
       'Belongs behind SetupMode=Advanced.';
     ack(uploads, ['S1', `Server access logs need a separate log bucket. ${basicCost}`]);
     ack(web, ['S1', `Server access logs need a separate log bucket. ${basicCost}`]);
-    ack(userPool, [
-      'COG8',
-      `The Plus feature plan is charged per monthly active user. ${basicCost} Essentials already gives managed login and MFA.`,
-    ]);
+    ack(
+      userPool,
+      [
+        'COG8',
+        `The Plus feature plan is charged per monthly active user. ${basicCost} Essentials already gives managed login and MFA.`,
+      ],
+      [
+        'COG2',
+        'MFA is required by default; the coach may turn it off on the deploy form (AdminMfa=Off), their decision for their own install.',
+      ],
+    );
     ack(
       distribution,
       ['CFR1', 'Students and coaches can be anywhere (travel, overseas tournaments).'],

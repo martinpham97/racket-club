@@ -19,12 +19,12 @@ Racket Club is a self-hosted booking app that one badminton coach deploys into t
 
 **Personas**
 
-| Persona                   | What they do                                                                  | How they sign in                                |
-| ------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------- |
-| Coach (owner)             | Deploys the app, runs setup, creates classes, marks payments, manages plugins | Email + password created at deploy time, MFA on |
-| Assistant coach / staff   | Takes attendance, manages bookings, marks payments                            | Invited by the owner, `staff` role              |
-| Student                   | Registers, keeps a profile, books sessions, orders stringing, earns rewards   | Google OAuth                                    |
-| Parent / guardian (later) | Books and pays for a junior student                                           | Google OAuth, linked to child profiles          |
+| Persona                   | What they do                                                                  | How they sign in                                                        |
+| ------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Coach (owner)             | Deploys the app, runs setup, creates classes, marks payments, manages plugins | Email + password created at deploy time, MFA on by default (`AdminMfa`) |
+| Assistant coach / staff   | Takes attendance, manages bookings, marks payments                            | Invited by the owner, `staff` role                                      |
+| Student                   | Registers, keeps a profile, books sessions, orders stringing, earns rewards   | Google OAuth                                                            |
+| Parent / guardian (later) | Books and pays for a junior student                                           | Google OAuth, linked to child profiles                                  |
 
 ## Architecture
 
@@ -58,7 +58,7 @@ Requests flow top to bottom through one Lambda; every data change becomes an eve
 | Web app hosting       | S3 + CloudFront                                                 | Static PWA, global CDN, free TLS, custom domain via ACM                                       |
 | API                   | API Gateway HTTP API                                            | Cheapest API Gateway flavour, native JWT authoriser for Cognito                               |
 | Compute               | Lambda (Node.js 22, TypeScript, arm64)                          | One `api` function running a Hono router; separate `worker`, `notifier`, `webhooks` functions |
-| Auth                  | Cognito User Pool + Google identity provider                    | Managed Google OAuth, groups for `owner` / `staff` / `student`, MFA for admins                |
+| Auth                  | Cognito User Pool + Google identity provider                    | Managed Google OAuth, groups for `owner` / `staff` / `student`, MFA for admins (default)      |
 | Data                  | DynamoDB (on-demand, single table) + streams                    | Pay per request, no servers, point-in-time recovery on                                        |
 | Files                 | S3 (private) behind CloudFront signed URLs                      | Avatars, sprite sheets, plugin assets, coach logo                                             |
 | Events                | EventBridge custom bus                                          | Domain events (`booking.created`, `payment.marked_paid`) that plugins subscribe to            |
@@ -533,7 +533,7 @@ The app holds personal data about students, some of them children, so it is priv
 **Security and privacy**
 
 - Data stays in the region the coach deploys to (Sydney by default). DynamoDB and S3 are encrypted at rest; everything is HTTPS.
-- Cognito groups decide access: `owner`, `staff`, `student`. Every API route declares its role; students can only read their own records. Admin accounts require MFA.
+- Cognito groups decide access: `owner`, `staff`, `student`. Every API route declares its role; students can only read their own records. Admin accounts require MFA by default; the coach can choose `AdminMfa=Off` on the deploy form (password only). Cognito sets MFA per user pool, so the choice covers staff too, and it can be turned off later but not back on (Cognito refuses required MFA on an existing pool).
 - Each Lambda gets only the IAM permissions it needs. Plugin permissions are checked by the SDK at runtime.
 - Webhook signatures are verified; webhook and event handling is idempotent.
 - Junior students: guardian consent captured at sign-up, leaderboards hide juniors, no public profiles.
