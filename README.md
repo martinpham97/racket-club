@@ -25,12 +25,17 @@ so their students see the coach's brand.
    If a deploy has already failed this way, delete the failed `RacketClub` stack first, then
    deploy again once AWS confirms.
 3. **Click Launch Stack** above while signed in to your account. Fill in your app name and your
-   email, tick _"I acknowledge that AWS CloudFormation might create IAM resources"_, and click
+   email. **AdminMfa** is `Required` by default: you'll confirm each sign-in with an
+   authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password...).
+   We recommend keeping it, since your account can see all your students' details. Choose `Off`
+   for password-only sign-in; you can't turn it back on later without a new install. Tick
+   _"I acknowledge that AWS CloudFormation might create IAM resources"_, and click
    **Create stack**.
 4. **Wait about 10 minutes**, until the stack shows `CREATE_COMPLETE`. You get two emails: a
    temporary password, and an AWS alerts subscription to confirm.
 5. **Open your app**: the link is on the stack's **Outputs** tab (`AppUrl`). Sign in with your
-   email and the temporary password, choose a new password and set up an authenticator app.
+   email and the temporary password, choose a new password and (unless you chose `Off`) scan the
+   QR code with your authenticator app.
    Then follow the setup steps in the app (Google sign-in for your students, and so on).
 
 The Basic setup costs about US$1 a month for 100 students. Your data stays in your account:
