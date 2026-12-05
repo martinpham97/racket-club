@@ -168,6 +168,8 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
   const sessions = new Map<string, SessionRecord[]>();
   // tenant#sessionId -> userId -> booking
   const bookings = new Map<string, Map<string, BookingRecord>>();
+  // tenant#sessionId#userId -> when the saved attendance tick was made
+  const attendanceAt = new Map<string, string>();
   // tenant#sessionId -> userId -> joinedAt
   const waitlists = new Map<string, Map<string, string>>();
   const key = (tenantId: string, classId: string) => `${tenantId}#${classId}`;
@@ -200,12 +202,14 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       const bookingId = randomUUID();
       roster.set(userId, {
         bookingId,
+        userId,
         sessionId: s.sessionId,
         classId: s.classId,
         slot: s.slot,
         startsAt: s.startsAt,
         venue: s.venue,
         sessionCancelled: false,
+        attended: null,
         createdAt: now,
       });
       return { userId, bookingId };
@@ -327,12 +331,14 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
           s.booked += 1;
           rosterOf(tenantId, s).set(userId, {
             bookingId: seat.bookingId,
+            userId,
             sessionId: s.sessionId,
             classId: seat.classId,
             slot: seat.slot,
             startsAt: seat.startsAt,
             venue: seat.venue,
             sessionCancelled: false,
+            attended: null,
             createdAt,
           });
           return { sessionId: s.sessionId, bookingId: seat.bookingId };
@@ -390,6 +396,25 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         promoted.push(next);
       }
       return promoted;
+    },
+    async roster(tenantId, classId, slot) {
+      const s = find(tenantId, classId, slot);
+      return s ? [...rosterOf(tenantId, s).values()].map((b) => structuredClone(b)) : [];
+    },
+    async markAttendance(tenantId, classId, slot, ticks) {
+      const s = find(tenantId, classId, slot);
+      return ticks.map(({ userId, attended, at }) => {
+        const b = s && rosterOf(tenantId, s).get(userId);
+        if (!s || !b) return { userId, outcome: 'not-booked' };
+        const k = `${tenantId}#${s.sessionId}#${userId}`;
+        const saved = attendanceAt.get(k);
+        if (b.sessionCancelled || (saved !== undefined && saved >= at)) {
+          return { userId, outcome: 'unchanged' };
+        }
+        attendanceAt.set(k, at);
+        b.attended = attended;
+        return { userId, outcome: 'saved' };
+      });
     },
     async bookingsOf(tenantId, userId) {
       return [...bookings.entries()]

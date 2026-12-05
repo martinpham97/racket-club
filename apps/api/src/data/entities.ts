@@ -200,6 +200,11 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         sessionCancelled: { type: 'boolean', required: true, default: false },
         /** A seat given from the waitlist (the stream adds booking.promoted). */
         fromWaitlist: { type: 'boolean' },
+        /** Ticked present (true) or absent (false) by the coach; unset until then. */
+        attended: { type: 'boolean' },
+        /** When the tick was made on the coach's phone: a later tick wins, a replay changes nothing. */
+        attendanceAt: { type: 'string' },
+        attendanceBy: { type: 'string' },
         createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {

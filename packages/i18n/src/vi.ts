@@ -194,6 +194,18 @@ export default {
       addTitle: 'Thêm một buổi học',
       add: 'Thêm buổi',
     },
+    roster: {
+      open: 'Danh sách lớp',
+      title: 'Danh sách lớp',
+      backToClass: 'Quay lại lớp học',
+      present: 'Có mặt {present}/{total}',
+      empty: 'Chưa có ai đặt buổi này.',
+      cancelled: 'Buổi học này đã bị hủy.',
+      waiting:
+        '{count, plural, other {# lượt điểm danh}} đã lưu trên điện thoại này và sẽ được đồng bộ khi có mạng trở lại.',
+      synced: 'Đã lưu tất cả điểm danh.',
+      offlineCopy: 'Đang ngoại tuyến: hiển thị danh sách lớp đã tải lần trước.',
+    },
   },
   settings: {
     language: 'Ngôn ngữ',

@@ -70,6 +70,23 @@ describe('domainEventsFrom', () => {
     });
   });
 
+  it('turns a present tick into one session.attended per booking', () => {
+    const tick = (before: object, after: object) =>
+      domainEventsFrom(
+        record('MODIFY', { old: { ...booking, ...before }, new: { ...booking, ...after } }),
+      );
+    const [first] = tick({}, { attended: true });
+    expect(first).toMatchObject({
+      id: 'b1#attended',
+      name: 'session.attended',
+      payload: { sessionId: booking.sessionId, userId: 'u1' },
+    });
+    // Ticked again after an untick: the same event id, so it dedupes downstream.
+    expect(tick({ attended: false }, { attended: true })[0]?.id).toBe('b1#attended');
+    expect(tick({}, { attended: false })).toEqual([]);
+    expect(tick({ attended: true }, { attended: true })).toEqual([]);
+  });
+
   it('turns joining a waitlist into booking.waitlisted', () => {
     const entry = { ...booking, __edb_e__: 'waitlist', sk: 'WAIT#u1', joinedAt: 'x' };
     expect(domainEventsFrom(record('INSERT', { new: entry }))[0]).toMatchObject({

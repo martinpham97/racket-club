@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Route, Routes } from 'react-router';
+import { Roster } from './admin/Roster';
 import { ClassPage, NewClass, ScheduleList } from './admin/Schedule';
 import { api } from './api';
 import { currentIdToken, signOut, startSignIn } from './auth/cognito';
@@ -116,6 +117,7 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
               path="/admin/schedule/:classId"
               element={admin(<ClassPage canEdit={isOwner} />)}
             />
+            <Route path="/admin/schedule/:classId/sessions/:slot" element={admin(<Roster />)} />
             <Route
               path="*"
               element={

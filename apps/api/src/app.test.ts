@@ -628,6 +628,54 @@ describe('booking', () => {
     expect((await bad.json()) as unknown).toMatchObject({ error: 'invalid' });
   });
 
+  describe('roster and attendance', () => {
+    it('lets coach and staff tick attendance; a replayed or older tick changes nothing', async () => {
+      const t = await setup();
+      const first = t.slots[0] as string;
+      for (const id of ['sam', 'linh']) {
+        await t.send(person(id), 'GET', '/me');
+        await t.book(person(id), first);
+      }
+      const base = `/admin/classes/${t.classId}/sessions/${encodeURIComponent(first)}`;
+      expect((await t.send(person('linh'), 'GET', `${base}/roster`)).status).toBe(403);
+      const roster = async () =>
+        (await (await t.send(staff, 'GET', `${base}/roster`)).json()) as {
+          session: { slot: string; className: { en: string } };
+          students: Array<{ userId: string; attended: boolean | null }>;
+        };
+      expect(await roster()).toMatchObject({
+        session: { slot: first, className: { en: 'Beginners' } },
+        students: [
+          { userId: 'linh', attended: null },
+          { userId: 'sam', attended: null },
+        ],
+      });
+
+      const tick = (userId: string, attended: boolean, at: string) =>
+        t.send(staff, 'POST', `${base}/attendance`, { ticks: [{ userId, attended, at }] });
+      const outcome = async (r: Response | Promise<Response>) =>
+        ((await (await r).json()) as { results: Array<{ outcome: string }> }).results[0]?.outcome;
+      expect(await outcome(tick('linh', true, '2026-11-30T23:00:00.000Z'))).toBe('saved');
+      expect(await outcome(tick('linh', true, '2026-11-30T23:00:00.000Z'))).toBe('unchanged');
+      expect(await outcome(tick('linh', false, '2026-11-30T22:00:00.000Z'))).toBe('unchanged');
+      expect(await outcome(tick('nobody', true, '2026-11-30T23:00:00.000Z'))).toBe('not-booked');
+      expect((await roster()).students).toMatchObject([
+        { userId: 'linh', attended: true },
+        { userId: 'sam', attended: null },
+      ]);
+
+      expect((await t.send(staff, 'POST', `${base}/attendance`, { ticks: [] })).status).toBe(400);
+      const other = `/admin/classes/${t.classId}/sessions/nope`;
+      expect((await t.send(staff, 'GET', `${other}/roster`)).status).toBe(404);
+      const missing = await t.send(staff, 'POST', `${other}/attendance`, {
+        ticks: [{ userId: 'linh', attended: true, at: '2026-11-30T23:00:00.000Z' }],
+      });
+      expect(missing.status).toBe(404);
+      await t.send(owner, 'POST', `${base}/cancel`);
+      expect((await tick('sam', true, '2026-11-30T23:30:00.000Z')).status).toBe(409);
+    });
+  });
+
   describe('waitlist', () => {
     const join = (t: Awaited<ReturnType<typeof setup>>, user: string, slot: string) =>
       t.send(user, 'POST', '/waitlist', { classId: t.classId, slot });

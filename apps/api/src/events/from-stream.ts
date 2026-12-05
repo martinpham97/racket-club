@@ -86,7 +86,8 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
       ];
     }
   }
-  // The coach cancelled, moved or re-sited the session: each booking changes in the same write.
+  // The coach cancelled, moved or re-sited the session (each booking changes in the same write),
+  // or ticked the student present.
   if (record.eventName === 'MODIFY' && before && after && entity === 'booking') {
     const ids = {
       sessionId: str(after, 'sessionId'),
@@ -105,6 +106,16 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
         id: id('moved'),
         name: 'session.moved',
         payload: { ...ids, from: str(before, 'startsAt'), to: str(after, 'startsAt') },
+      });
+    }
+    if (after.attended === true && before.attended !== true) {
+      // Keyed by the booking, not the record: ticked, unticked and ticked again is one
+      // attendance, so plugins (XP) count it once.
+      events.push({
+        ...base,
+        id: `${ids.bookingId}#attended`,
+        name: 'session.attended',
+        payload: { sessionId: ids.sessionId, userId: ids.userId },
       });
     }
     if (str(before, 'venue') !== str(after, 'venue')) {
