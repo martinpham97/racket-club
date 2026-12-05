@@ -157,18 +157,18 @@ Rules: pin the emulator version in CI and upgrade on purpose; set up tables, bus
 
 All data lives in one DynamoDB table with generic keys (`pk`, `sk`) and two global secondary indexes (`gsi1`, `gsi2`). Every key starts with a tenant prefix (`T#default`) so the app can become multi-coach later without a migration. Plugins get their own key namespace (`P#<pluginId>#…`) so they can never collide with core data or each other.
 
-| Entity                     | pk               | sk                   | Main access patterns                                             |
-| -------------------------- | ---------------- | -------------------- | ---------------------------------------------------------------- |
-| User (student / staff)     | `USER#<id>`      | `PROFILE`            | Get profile; list students by name (gsi1)                        |
-| Class (recurring template) | `CLASS#<id>`     | `META`               | List active classes, level, venue, capacity, price               |
-| Session (one occurrence)   | `CLASS#<id>`     | `SESSION#<startIso>` | Upcoming sessions per class; calendar by date (gsi1)             |
-| Booking                    | `SESSION#<id>`   | `BOOKING#<userId>`   | Roster per session; a student's bookings (gsi1 = `USER#<id>`)    |
-| Waitlist entry             | `SESSION#<id>`   | `WAIT#<ts>#<userId>` | Promote in order when a spot frees up                            |
-| Invoice / charge           | `USER#<id>`      | `INVOICE#<id>`       | Unpaid invoices per student; all unpaid (gsi2 = `STATUS#unpaid`) |
-| Payment                    | `INVOICE#<id>`   | `PAYMENT#<id>`       | Ledger per invoice: method `manual`, `stripe`, `payto`           |
-| Push subscription          | `USER#<id>`      | `PUSH#<hash>`        | Fan-out to all of a student's devices                            |
-| Settings                   | `TENANT`         | `SETTINGS`           | Branding, languages, timezone, enabled plugins                   |
-| Plugin record              | `P#<pluginId>#…` | plugin-defined       | Owned and migrated by the plugin                                 |
+| Entity                     | pk              | sk                   | Main access patterns                                             |
+| -------------------------- | --------------- | -------------------- | ---------------------------------------------------------------- |
+| User (student / staff)     | `USER#<id>`     | `PROFILE`            | Get profile; list students by name (gsi1)                        |
+| Class (recurring template) | `CLASS#<id>`    | `META`               | List active classes, level, venue, capacity, price               |
+| Session (one occurrence)   | `CLASS#<id>`    | `SESSION#<startIso>` | Upcoming sessions per class; calendar by date (gsi1)             |
+| Booking                    | `SESSION#<id>`  | `BOOKING#<userId>`   | Roster per session; a student's bookings (gsi1 = `USER#<id>`)    |
+| Waitlist entry             | `SESSION#<id>`  | `WAIT#<ts>#<userId>` | Promote in order when a spot frees up                            |
+| Invoice / charge           | `USER#<id>`     | `INVOICE#<id>`       | Unpaid invoices per student; all unpaid (gsi2 = `STATUS#unpaid`) |
+| Payment                    | `INVOICE#<id>`  | `PAYMENT#<id>`       | Ledger per invoice: method `manual`, `stripe`, `payto`           |
+| Push subscription          | `USER#<id>`     | `PUSH#<hash>`        | Fan-out to all of a student's devices                            |
+| Settings                   | `TENANT`        | `SETTINGS`           | Branding, languages, timezone, enabled plugins                   |
+| Plugin record              | `P#<pluginId>#` | plugin-defined key   | Owned and migrated by the plugin; query by key prefix            |
 
 **Rules**
 

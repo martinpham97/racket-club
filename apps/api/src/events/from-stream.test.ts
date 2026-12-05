@@ -81,7 +81,7 @@ describe('domainEventsFrom', () => {
   it('ignores updates, plugin records, settings and idempotency claims', () => {
     expect(domainEventsFrom(record('MODIFY', { new: booking, old: booking }))).toEqual([]);
     for (const item of [
-      { pk: 'T#default#P#gamification#ledger#u1', sk: 'DATA', value: [] },
+      { pk: 'T#default#P#gamification#', sk: 'ledger#u1#e1', value: {} },
       { pk: 'T#default#IDEMP#x', sk: 'IDEMP' },
       { __edb_e__: 'settings', tenantId: 'default' },
       { __edb_e__: 'session', tenantId: 'default' },

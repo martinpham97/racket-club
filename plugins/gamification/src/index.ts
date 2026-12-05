@@ -1,6 +1,6 @@
 import type { DomainEvent } from '@racket-club/core';
 import { definePlugin, type PluginContext, type SettingsSchema } from '@racket-club/plugin-sdk';
-import { award, balanceOf, DEFAULT_RULES, type EarningRules, type LedgerEntry } from './ledger';
+import { award, balanceOf, DEFAULT_RULES, type EarningRules, ledgerKeys } from './ledger';
 
 export * from './avatar';
 export * from './ledger';
@@ -14,8 +14,6 @@ export const settingsSchema: SettingsSchema<EarningRules> = {
   },
 };
 
-const ledgerKey = (userId: string) => `ledger#${userId}`;
-
 /** Award XP/coins for an event; notifies the student when they level up. */
 async function awardFor(
   ctx: PluginContext<EarningRules>,
@@ -25,27 +23,26 @@ async function awardFor(
   reason: string,
 ): Promise<void> {
   if (amounts.xp === 0 && amounts.coins === 0) return;
-  const entries = (await ctx.store.get<LedgerEntry[]>(ledgerKey(userId))) ?? [];
-  const before = balanceOf(entries, ctx.settings.levelFactor);
-  const { entries: next, added } = award(entries, {
-    id: `${event.id}#${reason}`,
-    userId,
-    ...amounts,
-    reason,
-    at: ctx.clock.now().toISOString(),
-  });
-  if (!added) return;
-  await ctx.store.put(ledgerKey(userId), next);
-  const after = balanceOf(next, ctx.settings.levelFactor);
-  if (after.level > before.level) {
-    await ctx.notify(userId, {
-      type: 'gamification.level_up',
-      title: { en: `Level ${after.level}!`, vi: `Cấp ${after.level}!` },
-      body: { en: 'New items are waiting in the shop.', vi: 'Có vật phẩm mới trong cửa hàng.' },
-      url: '/p/gamification',
-    });
-    await ctx.emit('gamification.level_up', { userId, level: after.level });
+  const at = ctx.clock.now().toISOString();
+  await award(ctx.store, { id: `${event.id}#${reason}`, userId, ...amounts, reason, at });
+  // Announce each level once: concurrent awards can all see the new level, but only one
+  // claims its marker. Checked even when the award was a repeat, in case the run that made
+  // it died before getting here.
+  const { level } = await balanceOf(ctx.store, userId, ctx.settings.levelFactor);
+  if (level === 0) return;
+  if (
+    (await ctx.store.put(ledgerKeys.levelUp(userId, level), at, { ifNotExists: true })) !==
+    'written'
+  ) {
+    return;
   }
+  await ctx.notify(userId, {
+    type: 'gamification.level_up',
+    title: { en: `Level ${level}!`, vi: `Cấp ${level}!` },
+    body: { en: 'New items are waiting in the shop.', vi: 'Có vật phẩm mới trong cửa hàng.' },
+    url: '/p/gamification',
+  });
+  await ctx.emit('gamification.level_up', { userId, level });
 }
 
 export default definePlugin<EarningRules>({
