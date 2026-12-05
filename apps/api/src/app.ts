@@ -6,6 +6,7 @@ import {
   parseClassTemplate,
   parseOnboarding,
   parseSessionTime,
+  planSchedule,
   resolveBranding,
   sessionTimes,
   systemClock,
@@ -20,7 +21,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
-import { newClass, type ScheduleStore } from './schedule-store';
+import { newClass, type ScheduleStore, templateOf } from './schedule-store';
 import type { SettingsStore } from './settings-store';
 import type { UserStore } from './users';
 
@@ -222,15 +223,63 @@ export function createApp(deps: AppDeps) {
     return c.json(await deps.schedule.getClass(tenantId, cls.classId), 201);
   });
 
+  // An edit saves the class, then brings its future sessions in line (planSchedule): moved
+  // and cancelled sessions tell their students. Sending the same edit again finishes one that
+  // stopped part-way.
   app.patch('/admin/classes/:classId', requireRole('owner'), async (c) => {
-    const parsed = parseClassEdit(await c.req.json().catch(() => null));
+    const tenantId = c.get('tenantId');
+    const found = await deps.schedule.getClass(tenantId, c.req.param('classId'));
+    if (!found) return c.json({ error: 'not found' }, 404);
+    const parsed = parseClassEdit(await c.req.json().catch(() => null), templateOf(found.class));
     if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
-    const updated = await deps.schedule.updateClass(
-      c.get('tenantId'),
-      c.req.param('classId'),
-      parsed.value,
+
+    const now = clock.now();
+    const old = found.class;
+    const cls = newClass(parsed.value, {
+      classId: old.classId,
+      coachId: old.coachId,
+      currency: old.price.currency,
+      timeZone: old.timeZone,
+      now: old.createdAt,
+    });
+    const upcoming = found.sessions.filter(
+      (s) => !s.cancelled && Date.parse(s.startsAt) > now.getTime(),
     );
-    return updated ? c.json(updated) : c.json({ error: 'not found' }, 404);
+    const full = upcoming.filter((s) => s.booked > cls.capacity);
+    if (full.length) {
+      return c.json(
+        { error: 'over-capacity', sessions: full.map((s) => ({ slot: s.slot, booked: s.booked })) },
+        409,
+      );
+    }
+    const changed = upcoming.filter((s) => s.venue !== cls.venue || s.capacity !== cls.capacity);
+    const saved = await deps.schedule.saveClass(
+      tenantId,
+      cls,
+      changed.map((s) => s.slot),
+    );
+    if (saved.kind === 'rejected') {
+      const r = refused(saved.reason);
+      return c.json(r.body, r.status);
+    }
+
+    const plan = planSchedule(parsed.value, found.sessions, cls.timeZone, now);
+    const { classId } = cls;
+    for (const m of plan.moves) {
+      await deps.schedule.moveSession(tenantId, classId, m.slot, m);
+    }
+    for (const a of plan.adds) {
+      await deps.schedule.addSession(tenantId, classId, a, { oneOff: false });
+    }
+    for (const slot of plan.cancels) await deps.schedule.cancelSession(tenantId, classId, slot);
+    return c.json({
+      class: cls,
+      sessions: {
+        moved: plan.moves.length,
+        added: plan.adds.length,
+        cancelled: plan.cancels.length,
+      },
+    });
   });
 
   /** A rejected session change: 404 when there is nothing to change, else 409 with why. */
@@ -259,7 +308,7 @@ export function createApp(deps: AppDeps) {
     const t = await timesFor(tenantId, classId, await c.req.json().catch(() => null));
     if (t.kind === 'invalid') return c.json({ error: 'invalid', fields: t.fields }, 400);
     if (t.kind === 'not-found') return c.json({ error: 'not found' }, 404);
-    const result = await deps.schedule.addSession(tenantId, classId, t.times);
+    const result = await deps.schedule.addSession(tenantId, classId, t.times, { oneOff: true });
     if (result.kind === 'added') return c.json(result.session, 201);
     const r = refused(result.reason);
     return c.json(r.body, r.status);

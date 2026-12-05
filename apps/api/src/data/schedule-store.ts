@@ -1,10 +1,5 @@
 import type { SkillLevel } from '@racket-club/core';
-import {
-  applyChanges,
-  type ClassRecord,
-  type ScheduleStore,
-  type SessionRecord,
-} from '../schedule-store';
+import type { ClassRecord, ScheduleStore, SessionRecord } from '../schedule-store';
 import { type DataService, sessionIdOf } from './entities';
 
 /** Bookings can land between our read and write; each retry reads the roster again. */
@@ -46,6 +41,7 @@ const toSession = (i: SessionItem): SessionRecord => ({
   capacity: i.capacity,
   booked: i.booked,
   cancelled: i.cancelled,
+  oneOff: i.oneOff,
 });
 
 /** Classes (`CLASS#<id>` / `META`) and their sessions (`CLASS#<id>` / `SESSION#<slot>`). */
@@ -138,22 +134,47 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
         sessions: res.data.map(toSession).sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
       };
     },
-    async updateClass(tenantId, classId, changes) {
-      const found = await klass.get({ tenantId, classId }).go();
-      if (!found.data) return null;
-      const next = applyChanges(toClass(found.data), changes);
-      // `patch` only updates an existing item, so a class deleted since the read isn't recreated.
-      let update = klass
-        .patch({ tenantId, classId })
-        .set({ name: next.name.en, priceCents: next.price.cents, pricePer: next.price.per });
+    async saveClass(tenantId, cls, sessionSlots) {
+      const { classId } = cls;
       const remove: Array<'nameVi' | 'level'> = [];
-      if (next.name.vi) update = update.set({ nameVi: next.name.vi });
-      else remove.push('nameVi');
-      if (next.level) update = update.set({ level: next.level });
-      else remove.push('level');
-      if (remove.length) update = update.remove(remove);
-      await update.go();
-      return next;
+      if (!cls.name.vi) remove.push('nameVi');
+      if (!cls.level) remove.push('level');
+      const { canceled, data: results } = await data.transaction
+        .write(({ class: c, session: s }) => {
+          // `patch` only updates an existing item, so a deleted class isn't recreated.
+          const update = c.patch({ tenantId, classId }).set({
+            name: cls.name.en,
+            ...(cls.name.vi && { nameVi: cls.name.vi }),
+            ...(cls.level && { level: cls.level }),
+            venue: cls.venue,
+            capacity: cls.capacity,
+            priceCents: cls.price.cents,
+            pricePer: cls.price.per,
+            weekday: cls.weekday,
+            startTime: cls.startTime,
+            durationMinutes: cls.durationMinutes,
+            termStart: cls.term.start,
+            termEnd: cls.term.end,
+          });
+          return [
+            (remove.length ? update.remove(remove) : update).commit(),
+            ...sessionSlots.map((slot) =>
+              s
+                .patch({ tenantId, classId, slot })
+                .set({ venue: cls.venue, capacity: cls.capacity })
+                .where((a, op) => op.lte(a.booked, cls.capacity))
+                .commit(),
+            ),
+          ];
+        })
+        .go();
+      if (!canceled) return { kind: 'saved' };
+      const codes = results.map((r) => r.code);
+      if (codes[0] === 'ConditionalCheckFailed') return { kind: 'rejected', reason: 'not-found' };
+      if (codes.includes('ConditionalCheckFailed')) {
+        return { kind: 'rejected', reason: 'over-capacity' };
+      }
+      throw new Error(`Saving class ${classId} failed: ${codes.join(', ')}`);
     },
 
     cancelSession(tenantId, classId, slot) {
@@ -184,6 +205,8 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
     },
 
     moveSession(tenantId, classId, slot, times) {
+      // Only the times change: callers may pass a planned move that also carries the slot.
+      const { startsAt, endsAt } = times;
       return retrying(`Moving session ${classId} ${slot}`, async () => {
         const current = await withRoster(tenantId, classId, slot);
         if (!current) return { kind: 'rejected', reason: 'not-found' } as const;
@@ -193,13 +216,13 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
           .write(({ session: s, booking: b }) => [
             s
               .patch({ tenantId, classId, slot })
-              .set(times)
+              .set({ startsAt, endsAt })
               .where((a, op) => `${op.eq(a.booked, n)} AND ${op.eq(a.cancelled, false)}`)
               .commit(),
             ...current.bookings.map((bk) =>
               b
                 .patch({ tenantId, sessionId: bk.sessionId, userId: bk.userId })
-                .set({ startsAt: times.startsAt })
+                .set({ startsAt })
                 .commit(),
             ),
           ])
@@ -207,13 +230,13 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
         if (canceled) return 'retry';
         return {
           kind: 'moved',
-          session: toSession({ ...current.session, ...times }),
+          session: toSession({ ...current.session, startsAt, endsAt }),
           bookings: n,
         } as const;
       });
     },
 
-    async addSession(tenantId, classId, times) {
+    async addSession(tenantId, classId, times, opts) {
       const found = await klass.get({ tenantId, classId }).go();
       if (!found.data) return { kind: 'rejected', reason: 'not-found' };
       const cls = found.data;
@@ -223,10 +246,12 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
             tenantId,
             classId,
             slot: times.startsAt,
-            ...times,
+            startsAt: times.startsAt,
+            endsAt: times.endsAt,
             coachId: cls.coachId,
             venue: cls.venue,
             capacity: cls.capacity,
+            oneOff: opts.oneOff,
           })
           .go();
         return { kind: 'added', session: toSession(created.data) };

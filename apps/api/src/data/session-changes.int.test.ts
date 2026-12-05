@@ -3,10 +3,14 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { type DomainEvent, generateSessions, parseClassTemplate } from '@racket-club/core';
 import { describe, expect, it } from 'vitest';
+import { createApp } from '../app';
+import { mockAuth } from '../auth';
 import { domainEventsFrom } from '../events/from-stream';
 import { streamReader } from '../events/local-loop';
 import { localNames } from '../local-aws';
 import { newClass } from '../schedule-store';
+import { memorySettingsStore } from '../settings-store';
+import { memoryUserStore } from '../users';
 import { bookSeat } from './bookings';
 import { createDb } from './client';
 import { createEntities, sessionIdOf } from './entities';
@@ -163,17 +167,96 @@ describe('cancelling and moving sessions', () => {
   it('adds a one-off session once per slot', async () => {
     const s = await classWithSessions();
     const times = { startsAt: '2027-04-09T23:00:00.000Z', endsAt: '2027-04-10T00:30:00.000Z' };
-    expect(await store.addSession(s.tenantId, s.classId, times)).toMatchObject({
+    expect(await store.addSession(s.tenantId, s.classId, times, { oneOff: true })).toMatchObject({
       kind: 'added',
-      session: { slot: times.startsAt, capacity: 10, booked: 0, venue: 'Sports Hall' },
+      session: {
+        slot: times.startsAt,
+        capacity: 10,
+        booked: 0,
+        venue: 'Sports Hall',
+        oneOff: true,
+      },
     });
-    expect(await store.addSession(s.tenantId, s.classId, times)).toEqual({
+    expect(await store.addSession(s.tenantId, s.classId, times, { oneOff: true })).toEqual({
       kind: 'rejected',
       reason: 'slot-taken',
     });
-    expect(await store.addSession(s.tenantId, 'missing', times)).toEqual({
+    expect(await store.addSession(s.tenantId, 'missing', times, { oneOff: true })).toEqual({
       kind: 'rejected',
       reason: 'not-found',
     });
+  });
+
+  it('edits a class through the API: bookings follow a new time, capacity stays above bookings', async () => {
+    const app = createApp({
+      plugins: [],
+      settings: memorySettingsStore(),
+      users: memoryUserStore(),
+      schedule: store,
+      auth: mockAuth,
+      env: {},
+      clock: { now: () => new Date('2026-12-01T00:00:00.000Z') },
+      tenantOf: () => tenantId,
+    });
+    const tenantId = `test-${randomUUID()}`;
+    const coach = {
+      'x-mock-user': JSON.stringify({ id: 'coach', email: 'c@example.com', roles: ['owner'] }),
+      'content-type': 'application/json',
+    };
+    const created = await app.request('/api/admin/classes', {
+      method: 'POST',
+      headers: coach,
+      body: JSON.stringify({
+        name: { en: 'Beginners' },
+        venue: 'Sports Hall',
+        weekday: 1,
+        startTime: '18:00',
+        durationMinutes: 90,
+        capacity: 4,
+        price: { cents: 2500, per: 'session' },
+        term: { start: '2027-03-22', end: '2027-04-12' },
+      }),
+    });
+    const { class: cls, sessions } = (await created.json()) as {
+      class: { classId: string };
+      sessions: Array<{ slot: string; startsAt: string }>;
+    };
+    const first = sessions[0];
+    if (!first) throw new Error('no sessions');
+    for (const u of ['linh', 'sam']) {
+      await bookSeat(data, {
+        tenantId,
+        classId: cls.classId,
+        slot: first.slot,
+        startsAt: first.startsAt,
+        userId: u,
+        bookingId: randomUUID(),
+        createdAt: '2026-12-01T00:00:00.000Z',
+      });
+    }
+    const patch = (body: unknown) =>
+      app.request(`/api/admin/classes/${cls.classId}`, {
+        method: 'PATCH',
+        headers: coach,
+        body: JSON.stringify(body),
+      });
+
+    const full = await patch({ capacity: 1 });
+    expect([full.status, await full.json()]).toEqual([
+      409,
+      { error: 'over-capacity', sessions: [{ slot: first.slot, booked: 2 }] },
+    ]);
+
+    const later = await patch({ startTime: '19:30', capacity: 6 });
+    expect(await later.json()).toMatchObject({ sessions: { moved: 4, added: 0, cancelled: 0 } });
+    const roster = await data.entities.booking.query
+      .roster({ tenantId, sessionId: sessionIdOf(cls.classId, first.slot) })
+      .go({ pages: 'all' });
+    expect(roster.data.map((b) => b.startsAt)).toEqual([
+      '2027-03-22T08:30:00.000Z',
+      '2027-03-22T08:30:00.000Z',
+    ]);
+    const view = await store.getClass(tenantId, cls.classId);
+    expect(view?.sessions.map((x) => [x.capacity, x.booked])[0]).toEqual([6, 2]);
   });
 });

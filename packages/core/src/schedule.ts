@@ -3,7 +3,7 @@
  * bookings"). The coach thinks in wall-clock time where they coach; sessions are stored in UTC.
  */
 import { SKILL_LEVELS, type SkillLevel } from './onboarding';
-import { addDays, fromLocal, type LocalDate } from './time';
+import { addDays, fromLocal, type LocalDate, toLocal } from './time';
 
 export type PricePer = 'session' | 'term';
 
@@ -124,31 +124,44 @@ export function parseClassTemplate(input: unknown): ClassTemplateResult {
   return f.failed.length ? { kind: 'invalid', fields: f.failed } : { kind: 'valid', value };
 }
 
-/** The parts of a class an edit can change without touching its sessions. */
-export type ClassEdit = Partial<Pick<ClassTemplate, 'name' | 'level' | 'price'>>;
+/** The form a template was made from: what the Schedule screen shows and sends back. */
+export function classForm(t: ClassTemplate) {
+  const hhmm = (n: number) => String(n).padStart(2, '0');
+  return {
+    name: t.name,
+    level: t.level,
+    venue: t.venue,
+    weekday: t.weekday,
+    startTime: `${hhmm(t.startTime.hour)}:${hhmm(t.startTime.minute)}`,
+    durationMinutes: t.durationMinutes,
+    capacity: t.capacity,
+    price: t.price,
+    term: { start: formatLocalDate(t.term.start), end: formatLocalDate(t.term.end) },
+  };
+}
 
-export type ClassEditResult =
-  | { kind: 'valid'; value: ClassEdit }
-  | { kind: 'invalid'; fields: string[] };
-
-const EDITABLE = ['name', 'level', 'price'] as const;
+const FORM_FIELDS: ReadonlyArray<keyof ReturnType<typeof classForm>> = [
+  'name',
+  'level',
+  'venue',
+  'weekday',
+  'startTime',
+  'durationMinutes',
+  'capacity',
+  'price',
+  'term',
+];
 
 /**
- * Check an edit to a class. Only the fields given change. Fields that would change its
- * sessions (venue, capacity, day, time, term) are refused here: they go with moving sessions.
+ * Check an edit to a class: the fields given replace the current ones and the result must be a
+ * valid template, by the same rules as a new class. Unknown fields and an empty edit fail.
  */
-export function parseClassEdit(input: unknown): ClassEditResult {
+export function parseClassEdit(input: unknown, current: ClassTemplate): ClassTemplateResult {
   const i = (input ?? {}) as Record<string, unknown>;
-  const f = new Fields();
-  for (const k of Object.keys(i)) {
-    if (!(EDITABLE as readonly string[]).includes(k)) f.failed.push(k);
-  }
-  const value: ClassEdit = {};
-  if ('name' in i) value.name = nameField(i.name, f);
-  if ('level' in i) value.level = levelField(i.level, f);
-  if ('price' in i) value.price = priceField(i.price, f);
-  if (f.failed.length === 0 && Object.keys(value).length === 0) f.failed.push('name');
-  return f.failed.length ? { kind: 'invalid', fields: f.failed } : { kind: 'valid', value };
+  const unknown = Object.keys(i).filter((k) => !(FORM_FIELDS as readonly string[]).includes(k));
+  if (unknown.length) return { kind: 'invalid', fields: unknown };
+  if (Object.keys(i).length === 0) return { kind: 'invalid', fields: ['name'] };
+  return parseClassTemplate({ ...classForm(current), ...i });
 }
 
 /** Every date in the term that falls on the class's weekday. */
@@ -216,4 +229,68 @@ export function parseSessionTime(input: unknown): SessionTimeResult {
     startTime: f.need('startTime', time(i.startTime)),
   };
   return f.failed.length ? { kind: 'invalid', fields: f.failed } : { kind: 'valid', value };
+}
+
+export interface ExistingSession {
+  slot: string;
+  startsAt: string;
+  endsAt: string;
+  cancelled: boolean;
+  /** Added by hand, not generated from the template: a template edit leaves it alone. */
+  oneOff: boolean;
+}
+
+export interface SchedulePlan {
+  /** Sessions to give new times (their bookings follow). */
+  moves: Array<{ slot: string; startsAt: string; endsAt: string }>;
+  /** New regular sessions for dates the term now covers. */
+  adds: GeneratedSession[];
+  /** Slots of sessions the template no longer has (their students are told). */
+  cancels: string[];
+}
+
+/**
+ * What it takes to bring a class's future sessions in line with its template. A regular
+ * session stays in its week: it goes to the template's weekday and time in the week of its
+ * slot, so a Monday class moved to Wednesday keeps one session a week. Past, cancelled and
+ * one-off sessions are left alone. The plan depends only on the template and the sessions as
+ * they are, so planning again after it is applied gives nothing to do, and running a half-done
+ * plan again finishes it.
+ */
+export function planSchedule(
+  t: ClassTemplate,
+  sessions: ExistingSession[],
+  timeZone: string,
+  now: Date,
+): SchedulePlan {
+  const nowMs = now.getTime();
+  const inTerm = (d: LocalDate) =>
+    dayNumber(d) >= dayNumber(t.term.start) && dayNumber(d) <= dayNumber(t.term.end);
+  const targetDate = (slot: string) => {
+    const { weekday, ...local } = toLocal(new Date(slot), timeZone);
+    return addDays(local, t.weekday - weekday);
+  };
+  const timesOn = (d: LocalDate) => sessionTimes(d, t.startTime, t.durationMinutes, timeZone);
+
+  const plan: SchedulePlan = { moves: [], adds: [], cancels: [] };
+  const covered = new Set<number>();
+  for (const s of sessions) {
+    if (s.oneOff) continue;
+    const date = targetDate(s.slot);
+    covered.add(dayNumber(date));
+    if (s.cancelled || Date.parse(s.startsAt) <= nowMs) continue;
+    const times = timesOn(date);
+    if (!inTerm(date) || Date.parse(times.startsAt) <= nowMs) plan.cancels.push(s.slot);
+    else if (times.startsAt !== s.startsAt || times.endsAt !== s.endsAt) {
+      plan.moves.push({ slot: s.slot, ...times });
+    }
+  }
+  const slots = new Set(sessions.map((s) => s.slot));
+  for (const date of classDates(t)) {
+    if (covered.has(dayNumber(date))) continue;
+    const times = timesOn(date);
+    if (Date.parse(times.startsAt) <= nowMs || slots.has(times.startsAt)) continue;
+    plan.adds.push({ slot: times.startsAt, ...times });
+  }
+  return plan;
 }

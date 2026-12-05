@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   type ClassTemplate,
+  classForm,
+  type ExistingSession,
   formatLocalDate,
   generateSessions,
   parseClassEdit,
   parseClassTemplate,
   parseLocalDate,
   parseSessionTime,
+  planSchedule,
   sessionTimes,
 } from './schedule';
 import { toLocal } from './time';
@@ -134,27 +137,140 @@ describe('parseClassTemplate', () => {
 });
 
 describe('parseClassEdit', () => {
-  it('takes only the fields given', () => {
-    expect(parseClassEdit({ price: { cents: 3000, per: 'term' } })).toEqual({
+  it('replaces only the fields given and checks the whole result', () => {
+    const r = parseClassEdit({ startTime: '19:30', price: { cents: 3000, per: 'term' } }, valid());
+    expect(r).toMatchObject({
       kind: 'valid',
-      value: { price: { cents: 3000, per: 'term' } },
-    });
-    expect(parseClassEdit({ name: { en: 'Squad', vi: '' }, level: null })).toEqual({
-      kind: 'valid',
-      value: { name: { en: 'Squad', vi: null }, level: null },
+      value: {
+        name: { en: 'Intermediate drills' },
+        startTime: { hour: 19, minute: 30 },
+        price: { cents: 3000, per: 'term' },
+        term: { end: { year: 2027, month: 4, day: 19 } },
+      },
     });
   });
 
-  it('refuses fields that would change sessions, bad values and empty edits', () => {
-    expect(parseClassEdit({ venue: 'Court 9', capacity: 4, name: { en: 'x' } })).toEqual({
+  it('refuses unknown fields, empty edits and invalid results', () => {
+    expect(parseClassEdit({ colour: 'red', venue: 'x' }, valid())).toEqual({
       kind: 'invalid',
-      fields: ['venue', 'capacity'],
+      fields: ['colour'],
     });
-    expect(parseClassEdit({ price: { cents: -1, per: 'session' } })).toEqual({
+    expect(parseClassEdit({}, valid())).toEqual({ kind: 'invalid', fields: ['name'] });
+    expect(parseClassEdit({ capacity: 0 }, valid())).toEqual({
       kind: 'invalid',
-      fields: ['price.cents'],
+      fields: ['capacity'],
     });
-    expect(parseClassEdit({})).toEqual({ kind: 'invalid', fields: ['name'] });
+  });
+
+  it('round-trips a template through its form', () => {
+    const t = valid();
+    expect(parseClassTemplate(classForm(t))).toEqual({ kind: 'valid', value: t });
+  });
+});
+
+describe('planSchedule', () => {
+  // Mondays 6 pm, 22 March to 19 April 2027; Sydney leaves daylight saving on 4 April.
+  const t = valid();
+  const now = new Date('2027-03-25T00:00:00.000Z'); // after the first session
+  const existing = (template: ClassTemplate = t): ExistingSession[] =>
+    generateSessions(template, SYD).map((g) => ({ ...g, cancelled: false, oneOff: false }));
+  const edit = (over: Record<string, unknown>) => {
+    const r = parseClassEdit(over, t);
+    if (r.kind !== 'valid') throw new Error(r.fields.join());
+    return r.value;
+  };
+
+  it('has nothing to do when the sessions match the template', () => {
+    expect(planSchedule(t, existing(), SYD, now)).toEqual({ moves: [], adds: [], cancels: [] });
+  });
+
+  it('moves future sessions to a new time, keeping it local across daylight saving', () => {
+    const plan = planSchedule(edit({ startTime: '19:30' }), existing(), SYD, now);
+    expect(plan.moves.map((m) => [m.slot, m.startsAt])).toEqual([
+      ['2027-03-29T07:00:00.000Z', '2027-03-29T08:30:00.000Z'],
+      ['2027-04-05T08:00:00.000Z', '2027-04-05T09:30:00.000Z'],
+      ['2027-04-12T08:00:00.000Z', '2027-04-12T09:30:00.000Z'],
+      ['2027-04-19T08:00:00.000Z', '2027-04-19T09:30:00.000Z'],
+    ]);
+    expect([plan.adds, plan.cancels]).toEqual([[], []]); // 22 March has passed: left alone
+  });
+
+  it('moves each session to the new weekday in its own week', () => {
+    const plan = planSchedule(edit({ weekday: 3 }), existing(), SYD, now);
+    expect(plan.moves.map((m) => toLocal(new Date(m.startsAt), SYD).day)).toEqual([31, 7, 14]);
+    // The term ends on Monday 19 April, so that week's Wednesday is outside it.
+    expect(plan.cancels).toEqual(['2027-04-19T08:00:00.000Z']);
+  });
+
+  it('adds sessions when the term grows and cancels them when it shrinks', () => {
+    const longer = planSchedule(
+      edit({ term: { start: '2027-03-22', end: '2027-05-03' } }),
+      existing(),
+      SYD,
+      now,
+    );
+    expect(longer.adds.map((a) => a.startsAt)).toEqual([
+      '2027-04-26T08:00:00.000Z',
+      '2027-05-03T08:00:00.000Z',
+    ]);
+    const shorter = planSchedule(
+      edit({ term: { start: '2027-03-22', end: '2027-04-06' } }),
+      existing(),
+      SYD,
+      now,
+    );
+    expect(shorter.cancels).toEqual(['2027-04-12T08:00:00.000Z', '2027-04-19T08:00:00.000Z']);
+  });
+
+  it('leaves one-offs and cancelled sessions alone, and does not re-add a cancelled date', () => {
+    const sessions = existing().map((s, i) => (i === 2 ? { ...s, cancelled: true } : s));
+    sessions.push({
+      slot: '2027-04-10T23:00:00.000Z',
+      startsAt: '2027-04-10T23:00:00.000Z',
+      endsAt: '2027-04-11T00:30:00.000Z',
+      cancelled: false,
+      oneOff: true,
+    });
+    const plan = planSchedule(edit({ startTime: '19:30' }), sessions, SYD, now);
+    expect(plan.moves.map((m) => m.slot)).toEqual([
+      '2027-03-29T07:00:00.000Z',
+      '2027-04-12T08:00:00.000Z',
+      '2027-04-19T08:00:00.000Z',
+    ]);
+    expect(plan.adds).toEqual([]);
+  });
+
+  it('cancels a session whose new day has already passed', () => {
+    // Monday 5 April, 10 am in Sydney; moving the class to Sundays puts this week's on the 4th.
+    const plan = planSchedule(
+      edit({ weekday: 0 }),
+      existing(),
+      SYD,
+      new Date('2027-04-05T00:00:00.000Z'),
+    );
+    expect(plan.cancels).toEqual(['2027-04-05T08:00:00.000Z']);
+    expect(plan.adds).toEqual([]);
+  });
+
+  it('has nothing left to do once its plan is applied', () => {
+    const next = edit({
+      weekday: 3,
+      startTime: '07:15',
+      term: { start: '2027-03-22', end: '2027-05-10' },
+    });
+    const sessions = existing();
+    const plan = planSchedule(next, sessions, SYD, now);
+    const applied = sessions.map((s) => {
+      const m = plan.moves.find((x) => x.slot === s.slot);
+      return {
+        ...s,
+        ...(m && { startsAt: m.startsAt, endsAt: m.endsAt }),
+        cancelled: s.cancelled || plan.cancels.includes(s.slot),
+      };
+    });
+    applied.push(...plan.adds.map((a) => ({ ...a, cancelled: false, oneOff: false })));
+    expect(plan.moves.length + plan.adds.length).toBeGreaterThan(0);
+    expect(planSchedule(next, applied, SYD, now)).toEqual({ moves: [], adds: [], cancels: [] });
   });
 });
 

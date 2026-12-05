@@ -155,6 +155,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         /** Seats taken. Only changed inside the booking transaction (condition booked < capacity). */
         booked: { type: 'number', required: true, default: 0 },
         cancelled: { type: 'boolean', required: true, default: false },
+        /** Added by hand rather than generated: class edits leave it alone. */
+        oneOff: { type: 'boolean', required: true, default: false },
       },
       indexes: {
         byClass: {
