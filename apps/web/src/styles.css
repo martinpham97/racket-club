@@ -157,3 +157,64 @@ h2 {
   border-top: none;
   border-right: 1px solid var(--rc-color-border);
 }
+
+/* Lists of classes and sessions in admin screens. */
+.rc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rc-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rc-space-unit, 4px);
+  padding: calc(var(--rc-space-unit, 4px) * 3) 0;
+  border-bottom: 1px solid var(--rc-color-border);
+}
+.rc-list > li:last-child {
+  border-bottom: none;
+}
+.rc-muted {
+  color: var(--rc-color-text-muted);
+}
+.rc-cancelled > span:first-child {
+  text-decoration: line-through;
+  color: var(--rc-color-text-muted);
+}
+.rc-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rc-space-unit, 4px);
+}
+.rc-badge {
+  border: 1px solid var(--rc-color-border);
+  border-radius: var(--rc-radius-button);
+  padding: 0 calc(var(--rc-space-unit, 4px) * 2);
+  color: var(--rc-color-text-muted);
+  font-size: 0.875em;
+}
+.rc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: calc(var(--rc-space-unit, 4px) * 2);
+}
+.rc-check {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--rc-space-unit, 4px) * 2);
+}
+a.rc-button {
+  text-decoration: none;
+  text-align: center;
+}
+.rc-main a:not(.rc-button) {
+  color: var(--rc-color-primary);
+}
+.rc-card > summary {
+  cursor: pointer;
+  font-family: var(--rc-font-heading, inherit);
+  font-weight: 600;
+}
