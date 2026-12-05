@@ -115,9 +115,20 @@ that is neither fixed nor acknowledged. Acknowledgements live next to the resour
 routes, standard CDK grants, and functions CDK itself creates. cdk-nag v3 acknowledges through
 CDK's `Validations.of(construct).acknowledge()`; for IAM4/IAM5 use the granular ids it prints.
 
-**Not proven here:** real DynamoDB cancels concurrent transactions on one item with
-`TransactionConflict`; `bookSeat` retries those with backoff. Whether the emulator produces that
-code under contention isn't known, so the retry path gets its proof from the sandbox (task 0.6).
+### Booking race on real DynamoDB
+
+Real DynamoDB cancels concurrent transactions on one item with `TransactionConflict`, and
+`bookSeat` retries those with backoff. `AWS_PROFILE=racket-sandbox pnpm sandbox race` proves that
+path on the sandbox's table (`apps/api/src/testing/booking-race.ts`): five rounds of 20 students
+racing for the last of 5 seats, and five of 20 rushing an empty 5-seat session. It counts every
+transaction cancellation the SDK sees, before `bookSeat` retries, then deletes what it wrote.
+`booking-race.int.test.ts` runs one round of each kind against the emulator.
+
+Result on `RacketClub-tutin` (ap-southeast-2), 2026-12-05: every last-seat round booked exactly 1
+and told 19 'full'; every empty-session round booked exactly 5 and told 15 'full'; each session's
+count and roster were 5; nothing threw. The SDK saw 202 `TransactionConflict` cancellations (all
+retried to a result) and 170 `ConditionalCheckFailed` (the 'full' answers). Rerun it after any
+change to `bookSeat` or the session and booking keys.
 
 ### Resetting the sandbox
 
