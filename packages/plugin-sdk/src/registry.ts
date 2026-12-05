@@ -9,20 +9,39 @@ import type {
   UiSlot,
 } from './types';
 
-/** Records which (plugin, event id) pairs were handled, so a retried event never runs twice. */
+/**
+ * How long a claimed hook may run before another delivery can take it over. Longer than the
+ * worker Lambda's timeout (30 s), so a live run is never taken over; shorter than the queue's
+ * visibility timeout (180 s), so the redelivery after a crash finds the lease expired.
+ */
+export const HOOK_LEASE_MS = 60_000;
+
+/** `claimed`: run the hook. `done`: it already ran. `in-progress`: another run holds a live lease. */
+export type Claim = 'claimed' | 'done' | 'in-progress';
+
+/**
+ * Records which (plugin, event id) pairs were handled, so a retried event runs each hook to
+ * completion once. A claim is a lease: if the run dies without `complete` or `release`
+ * (a Lambda timeout or crash), the lease expires and the next delivery can claim it again.
+ */
 export interface IdempotencyStore {
-  claim(key: string): Promise<boolean>; // true if this is the first claim
-  /** Undo a claim whose handler failed, so the next delivery runs it again. */
+  /** Take the key if it is unclaimed or its `in-progress` lease has expired. */
+  claim(key: string): Promise<Claim>;
+  /** The hook returned: every later delivery skips it. */
+  complete(key: string): Promise<void>;
+  /** The hook threw: give the claim back so the next delivery runs it again. */
   release(key: string): Promise<void>;
 }
 
 export type ContextFactory = (plugin: PluginDefinition<unknown>) => PluginContext<unknown>;
 
-export interface HookFailure {
-  pluginId: string;
-  eventId: string;
-  error: unknown;
-}
+/**
+ * A hook that hasn't run to completion yet, so the event must be delivered again: it threw,
+ * or another delivery holds its lease (that run may still die, so this one can't be dropped).
+ */
+export type HookFailure =
+  | { kind: 'threw'; pluginId: string; eventId: string; error: unknown }
+  | { kind: 'in-progress'; pluginId: string; eventId: string };
 
 // biome-ignore lint/suspicious/noExplicitAny: plugins carry their own settings types
 type AnyPlugin = PluginDefinition<any>;
@@ -35,10 +54,7 @@ export class PluginRegistry {
   private readonly plugins = new Map<string, AnyPlugin>();
   private readonly active = new Set<string>();
 
-  constructor(
-    plugins: AnyPlugin[],
-    private readonly coreVersion: string,
-  ) {
+  constructor(plugins: AnyPlugin[], coreVersion: string) {
     for (const p of plugins) {
       if (this.plugins.has(p.id)) throw new PluginDefinitionError(p.id, 'installed twice');
       if (!satisfiesCore(p.requiresCore, coreVersion)) {
@@ -91,8 +107,9 @@ export class PluginRegistry {
 
   /**
    * Run every active plugin's hook for an event. A failing hook is reported, never thrown,
-   * so it can't fail the student's booking. Each (plugin, event) pair succeeds at most once:
-   * a failed hook gives its claim back, so the queue's next delivery retries just that hook.
+   * so it can't fail the student's booking. Each (plugin, event) pair runs to completion once:
+   * a failed hook gives its claim back, and a crashed one's lease expires, so the queue's next
+   * delivery retries just that hook.
    */
   async dispatch(
     event: DomainEvent,
@@ -107,13 +124,20 @@ export class PluginRegistry {
         | undefined;
       if (!handler) continue;
       const key = `${plugin.id}#${event.id}`;
-      if (!(await idempotency.claim(key))) continue;
+      const claim = await idempotency.claim(key);
+      if (claim === 'done') continue;
+      if (claim === 'in-progress') {
+        failures.push({ kind: 'in-progress', pluginId: plugin.id, eventId: event.id });
+        continue;
+      }
       try {
         await handler(event, makeContext(plugin));
       } catch (error) {
-        failures.push({ pluginId: plugin.id, eventId: event.id, error });
+        failures.push({ kind: 'threw', pluginId: plugin.id, eventId: event.id, error });
         await idempotency.release(key);
+        continue;
       }
+      await idempotency.complete(key);
     }
     return failures;
   }

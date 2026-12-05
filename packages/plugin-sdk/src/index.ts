@@ -1,6 +1,8 @@
 export { definePlugin, PluginDefinitionError, satisfiesCore } from './define';
 export {
+  type Claim,
   type ContextFactory,
+  HOOK_LEASE_MS,
   type HookFailure,
   type IdempotencyStore,
   PluginRegistry,
