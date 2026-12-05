@@ -40,6 +40,8 @@ export const toSession = (i: SessionItem): SessionRecord => ({
   venue: i.venue ?? '',
   capacity: i.capacity,
   booked: i.booked,
+  // Sessions written before the waitlist have no count; nobody is waiting for them.
+  waiting: i.waiting ?? 0,
   cancelled: i.cancelled,
   oneOff: i.oneOff,
   movedByHand: i.movedByHand,

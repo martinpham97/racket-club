@@ -44,15 +44,22 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
 
   if (record.eventName === 'INSERT' && after) {
     if (entity === 'booking') {
+      const payload = {
+        bookingId: str(after, 'bookingId'),
+        sessionId: str(after, 'sessionId'),
+        userId: str(after, 'userId'),
+      };
+      const created: CoreEvent = { ...base, name: 'booking.created', payload };
+      if (after.fromWaitlist !== true) return [created];
+      // Two events from one record need two ids, so a redelivery still dedupes each.
+      return [created, { ...base, id: `${base.id}#promoted`, name: 'booking.promoted', payload }];
+    }
+    if (entity === 'waitlist') {
       return [
         {
           ...base,
-          name: 'booking.created',
-          payload: {
-            bookingId: str(after, 'bookingId'),
-            sessionId: str(after, 'sessionId'),
-            userId: str(after, 'userId'),
-          },
+          name: 'booking.waitlisted',
+          payload: { sessionId: str(after, 'sessionId'), userId: str(after, 'userId') },
         },
       ];
     }
@@ -119,8 +126,6 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
           bookingId: str(before, 'bookingId'),
           sessionId: str(before, 'sessionId'),
           userId: str(before, 'userId'),
-          // Waitlist promotion arrives with cancellations in Phase 1.
-          promotedUserId: null,
         },
       },
     ];

@@ -4,14 +4,13 @@
  */
 export interface CoreEventMap {
   'user.registered': { userId: string; locale: 'en' | 'vi' };
+  /** Every new booking, including a seat given from the waitlist (then booking.promoted too). */
   'booking.created': { bookingId: string; sessionId: string; userId: string };
-  'booking.cancelled': {
-    bookingId: string;
-    sessionId: string;
-    userId: string;
-    promotedUserId: string | null;
-  };
-  'booking.waitlisted': { sessionId: string; userId: string; position: number };
+  'booking.cancelled': { bookingId: string; sessionId: string; userId: string };
+  /** The student joined a full session's waitlist. */
+  'booking.waitlisted': { sessionId: string; userId: string };
+  /** A waiting student got a seat when one freed up or the coach added seats. */
+  'booking.promoted': { bookingId: string; sessionId: string; userId: string };
   'session.attended': { sessionId: string; userId: string };
   /** One per booked student, so each can be told. */
   'session.cancelled': { sessionId: string; bookingId: string; userId: string };

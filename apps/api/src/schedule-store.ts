@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   type ClassTemplate,
   formatLocalDate,
@@ -38,6 +39,8 @@ export interface SessionRecord {
   venue: string;
   capacity: number;
   booked: number;
+  /** Students on the waitlist. */
+  waiting: number;
   cancelled: boolean;
   oneOff: boolean;
   movedByHand: boolean;
@@ -165,6 +168,8 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
   const sessions = new Map<string, SessionRecord[]>();
   // tenant#sessionId -> userId -> booking
   const bookings = new Map<string, Map<string, BookingRecord>>();
+  // tenant#sessionId -> userId -> joinedAt
+  const waitlists = new Map<string, Map<string, string>>();
   const key = (tenantId: string, classId: string) => `${tenantId}#${classId}`;
   const find = (tenantId: string, classId: string, slot: string) =>
     sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
@@ -172,6 +177,40 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
     const k = `${tenantId}#${s.sessionId}`;
     if (!bookings.has(k)) bookings.set(k, new Map());
     return bookings.get(k) as Map<string, BookingRecord>;
+  };
+  const queueOf = (tenantId: string, s: SessionRecord) => {
+    const k = `${tenantId}#${s.sessionId}`;
+    if (!waitlists.has(k)) waitlists.set(k, new Map());
+    return waitlists.get(k) as Map<string, string>;
+  };
+  /** The waitlist in the order students joined (ties by user id). */
+  const inOrder = (queue: Map<string, string>) =>
+    [...queue.entries()]
+      .sort(([u1, j1], [u2, j2]) => j1.localeCompare(j2) || u1.localeCompare(u2))
+      .map(([userId]) => userId);
+  /** Book the first student waiting into `s`; the caller has made room. */
+  const promoteFirst = (tenantId: string, s: SessionRecord, now: string) => {
+    const queue = queueOf(tenantId, s);
+    const roster = rosterOf(tenantId, s);
+    for (const userId of inOrder(queue)) {
+      queue.delete(userId);
+      s.waiting -= 1;
+      // Booked themselves after the coach added seats: they no longer need the waitlist.
+      if (roster.has(userId)) continue;
+      const bookingId = randomUUID();
+      roster.set(userId, {
+        bookingId,
+        sessionId: s.sessionId,
+        classId: s.classId,
+        slot: s.slot,
+        startsAt: s.startsAt,
+        venue: s.venue,
+        sessionCancelled: false,
+        createdAt: now,
+      });
+      return { userId, bookingId };
+    }
+    return null;
   };
   return {
     async createClass(tenantId, cls, generated) {
@@ -187,6 +226,7 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
           venue: cls.venue,
           capacity: cls.capacity,
           booked: 0,
+          waiting: 0,
           cancelled: false,
           oneOff: false,
           movedByHand: false,
@@ -258,6 +298,7 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         venue: cls.venue,
         capacity: cls.capacity,
         booked: 0,
+        waiting: 0,
         cancelled: false,
         oneOff: opts.oneOff,
         movedByHand: false,
@@ -298,14 +339,57 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         }),
       };
     },
-    async cancel(tenantId, userId, classId, slot) {
+    async cancel(tenantId, userId, classId, slot, now) {
       const s = find(tenantId, classId, slot);
       const booking = s && rosterOf(tenantId, s).get(userId);
       if (!s || !booking) return { kind: 'rejected', reason: 'not-booked' };
       if (booking.sessionCancelled) return { kind: 'rejected', reason: 'session-cancelled' };
       rosterOf(tenantId, s).delete(userId);
-      s.booked -= 1;
-      return { kind: 'cancelled', bookingId: booking.bookingId };
+      const promoted = promoteFirst(tenantId, s, now);
+      if (!promoted) s.booked -= 1;
+      return { kind: 'cancelled', bookingId: booking.bookingId, promoted };
+    },
+    async joinWaitlist(tenantId, userId, classId, slot, joinedAt) {
+      const s = find(tenantId, classId, slot);
+      if (!s || s.cancelled) return { kind: 'rejected', reason: 'unavailable' };
+      const queue = queueOf(tenantId, s);
+      if (queue.has(userId)) return { kind: 'rejected', reason: 'already-waiting' };
+      if (rosterOf(tenantId, s).has(userId)) return { kind: 'rejected', reason: 'already-booked' };
+      if (s.booked < s.capacity) return { kind: 'rejected', reason: 'not-full' };
+      queue.set(userId, joinedAt);
+      s.waiting += 1;
+      return { kind: 'joined' };
+    },
+    async leaveWaitlist(tenantId, userId, classId, slot) {
+      const s = find(tenantId, classId, slot);
+      if (!s || !queueOf(tenantId, s).delete(userId)) {
+        return { kind: 'rejected', reason: 'not-waiting' };
+      }
+      s.waiting -= 1;
+      return { kind: 'left' };
+    },
+    async waitlistOf(tenantId, userId) {
+      return [...sessions.entries()]
+        .filter(([k]) => k.startsWith(`${tenantId}#`))
+        .flatMap(([, list]) =>
+          list.flatMap((s) => {
+            const place = inOrder(queueOf(tenantId, s)).indexOf(userId) + 1;
+            return place
+              ? [{ sessionId: s.sessionId, classId: s.classId, slot: s.slot, place }]
+              : [];
+          }),
+        );
+    },
+    async fillFromWaitlist(tenantId, classId, slot, now) {
+      const s = find(tenantId, classId, slot);
+      const promoted: Array<{ userId: string; bookingId: string }> = [];
+      while (s && !s.cancelled && s.booked < s.capacity) {
+        const next = promoteFirst(tenantId, s, now);
+        if (!next) break;
+        s.booked += 1;
+        promoted.push(next);
+      }
+      return promoted;
     },
     async bookingsOf(tenantId, userId) {
       return [...bookings.entries()]

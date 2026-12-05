@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DataService } from './entities';
 import { sessionIdOf } from './entities';
 
@@ -122,31 +123,54 @@ export async function bookSeat(data: DataService, input: BookSeatInput): Promise
 }
 
 export type CancelOwnResult =
-  | { kind: 'cancelled'; bookingId: string }
+  | {
+      kind: 'cancelled';
+      bookingId: string;
+      /** The student who got the seat from the waitlist, if anyone was waiting. */
+      promoted: { userId: string; bookingId: string } | null;
+    }
   | { kind: 'rejected'; reason: 'not-booked' | 'session-cancelled' };
 
+/** A session's waitlist in the order students joined (ties by user id, so it is total). */
+async function queueOf(data: DataService, tenantId: string, sessionId: string) {
+  const res = await data.entities.waitlist.query
+    .queue({ tenantId, sessionId })
+    .go({ pages: 'all', consistent: true });
+  return res.data.sort(
+    (a, b) => a.joinedAt.localeCompare(b.joinedAt) || a.userId.localeCompare(b.userId),
+  );
+}
+
+type Waiter = Awaited<ReturnType<typeof queueOf>>[number];
+
 /**
- * A student gives back their seat: the booking is deleted and the session's count goes down, in
- * one transaction. (The cut-off is checked by the caller, against the session's start.) Deleting
- * the booking puts `booking.cancelled` on the stream.
+ * A student gives back their seat. With nobody waiting, the booking is deleted and the session's
+ * count goes down, on condition `waiting = 0`. With a waitlist, the same transaction deletes the
+ * booking, takes the first student off the waitlist and books them, so the seat never stands
+ * free and `booked` doesn't change. Parallel cancels both aim at the same first student; the
+ * waitlist delete is conditional, so one wins and the other reads the queue again. (The cut-off
+ * is checked by the caller, against the session's start.)
  */
 export async function cancelOwnBooking(
   data: DataService,
-  input: { tenantId: string; userId: string; classId: string; slot: string },
+  input: { tenantId: string; userId: string; classId: string; slot: string; now: string },
 ): Promise<CancelOwnResult> {
   const { tenantId, userId, classId, slot } = input;
   const sessionId = sessionIdOf(classId, slot);
   for (let attempt = 1; ; attempt++) {
-    const found = await data.entities.booking
-      .get({ tenantId, sessionId, userId })
-      .go({ consistent: true });
+    const [found, queue] = await Promise.all([
+      data.entities.booking.get({ tenantId, sessionId, userId }).go({ consistent: true }),
+      queueOf(data, tenantId, sessionId),
+    ]);
     const booking = found.data;
     if (!booking) return { kind: 'rejected', reason: 'not-booked' };
     // A session the coach cancelled keeps its bookings (for invoices); nothing to give back.
     if (booking.sessionCancelled) return { kind: 'rejected', reason: 'session-cancelled' };
+    const next = queue[0];
+    const promoted = next ? { userId: next.userId, bookingId: randomUUID() } : null;
 
     const { canceled, data: results } = await data.transaction
-      .write(({ session, booking: b }) => [
+      .write(({ session, booking: b, waitlist }) => [
         b
           .delete({ tenantId, sessionId, userId })
           .where(
@@ -154,21 +178,222 @@ export async function cancelOwnBooking(
               `${op.eq(a.bookingId, booking.bookingId)} AND ${op.eq(a.sessionCancelled, false)}`,
           )
           .commit(),
-        session
-          .patch({ tenantId, classId, slot })
-          .subtract({ booked: 1 })
-          .where((a, op) => op.gt(a.booked, 0))
-          .commit(),
+        ...(next && promoted
+          ? [
+              waitlist
+                .delete({ tenantId, sessionId, userId: next.userId })
+                .where((a, op) => op.exists(a.joinedAt))
+                .commit(),
+              b
+                .create({
+                  tenantId,
+                  sessionId,
+                  userId: next.userId,
+                  bookingId: promoted.bookingId,
+                  classId,
+                  slot,
+                  startsAt: booking.startsAt,
+                  venue: booking.venue,
+                  createdAt: input.now,
+                  fromWaitlist: true,
+                })
+                .commit(),
+              session
+                .patch({ tenantId, classId, slot })
+                .subtract({ waiting: 1 })
+                .where((a, op) => `${op.gt(a.waiting, 0)} AND ${op.eq(a.cancelled, false)}`)
+                .commit(),
+            ]
+          : [
+              session
+                .patch({ tenantId, classId, slot })
+                .subtract({ booked: 1 })
+                .where(
+                  (a, op) =>
+                    `${op.gt(a.booked, 0)} AND (${op.notExists(a.waiting)} OR ${op.eq(a.waiting, 0)})`,
+                )
+                .commit(),
+            ]),
       ])
       .go();
-    if (!canceled) return { kind: 'cancelled', bookingId: booking.bookingId };
-    // The booking changed under us (the coach cancelled the session, or a second tap won):
-    // read it again and decide from what is there now.
+    if (!canceled) return { kind: 'cancelled', bookingId: booking.bookingId, promoted };
+    // The first student on the waitlist already holds a seat (booked themselves after the coach
+    // added seats): they no longer need the waitlist.
+    if (next && (results as Array<{ code: string }>)[2]?.code === 'ConditionalCheckFailed') {
+      await leaveWaitlist(data, { tenantId, userId: next.userId, classId, slot });
+    }
+    // Otherwise the booking or the queue changed under us (the coach cancelled the session, a
+    // second tap won, someone joined or left the waitlist): read again and decide from what is
+    // there now.
     if (attempt >= MAX_ATTEMPTS) {
       throw new Error(`Cancelling failed: ${results.map((r) => r.code).join(', ')}`);
     }
     await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
   }
+}
+
+export type JoinWaitlistResult =
+  | { kind: 'joined' }
+  | {
+      kind: 'rejected';
+      reason: 'not-full' | 'already-waiting' | 'already-booked' | 'unavailable';
+    };
+
+/**
+ * Join a session's waitlist. Only a full session has one: the join is conditional on
+ * `booked >= capacity`, so a seat freed a moment ago is booked rather than waited for.
+ */
+export async function joinWaitlist(
+  data: DataService,
+  input: { tenantId: string; userId: string; classId: string; slot: string; joinedAt: string },
+): Promise<JoinWaitlistResult> {
+  const { tenantId, userId, classId, slot } = input;
+  const sessionId = sessionIdOf(classId, slot);
+  for (let attempt = 1; ; attempt++) {
+    const { canceled, data: results } = await data.transaction
+      .write(({ session, booking, waitlist }) => [
+        session
+          .patch({ tenantId, classId, slot })
+          .add({ waiting: 1 })
+          .where(
+            (a, op) =>
+              `${op.name(a.booked)} >= ${op.name(a.capacity)} AND ${op.eq(a.cancelled, false)}`,
+          )
+          .commit(),
+        waitlist
+          .create({ tenantId, sessionId, userId, classId, slot, joinedAt: input.joinedAt })
+          .commit(),
+        booking
+          .check({ tenantId, sessionId, userId })
+          .where((a, op) => op.notExists(a.bookingId))
+          .commit(),
+      ])
+      .go();
+    if (!canceled) return { kind: 'joined' };
+    const codes = results.map((r) => r.code);
+    if (codes[1] === 'ConditionalCheckFailed')
+      return { kind: 'rejected', reason: 'already-waiting' };
+    if (codes[2] === 'ConditionalCheckFailed')
+      return { kind: 'rejected', reason: 'already-booked' };
+    if (codes[0] === 'ConditionalCheckFailed') {
+      const s = (await data.entities.session.get({ tenantId, classId, slot }).go()).data;
+      return { kind: 'rejected', reason: s && !s.cancelled ? 'not-full' : 'unavailable' };
+    }
+    if (!codes.includes('TransactionConflict') || attempt >= MAX_ATTEMPTS) {
+      throw new Error(`Joining the waitlist failed: ${codes.join(', ')} (attempt ${attempt})`);
+    }
+    await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
+  }
+}
+
+export type LeaveWaitlistResult = { kind: 'left' } | { kind: 'rejected'; reason: 'not-waiting' };
+
+export async function leaveWaitlist(
+  data: DataService,
+  input: { tenantId: string; userId: string; classId: string; slot: string },
+): Promise<LeaveWaitlistResult> {
+  const { tenantId, userId, classId, slot } = input;
+  const sessionId = sessionIdOf(classId, slot);
+  for (let attempt = 1; ; attempt++) {
+    const { canceled, data: results } = await data.transaction
+      .write(({ session, waitlist }) => [
+        waitlist
+          .delete({ tenantId, sessionId, userId })
+          .where((a, op) => op.exists(a.joinedAt))
+          .commit(),
+        session
+          .patch({ tenantId, classId, slot })
+          .subtract({ waiting: 1 })
+          .where((a, op) => op.gt(a.waiting, 0))
+          .commit(),
+      ])
+      .go();
+    if (!canceled) return { kind: 'left' };
+    const codes = results.map((r) => r.code);
+    if (codes[0] === 'ConditionalCheckFailed') return { kind: 'rejected', reason: 'not-waiting' };
+    if (!codes.includes('TransactionConflict') || attempt >= MAX_ATTEMPTS) {
+      throw new Error(`Leaving the waitlist failed: ${codes.join(', ')} (attempt ${attempt})`);
+    }
+    await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
+  }
+}
+
+/**
+ * Give free seats to the waitlist, first come first served: after the coach raises a class's
+ * capacity, each promotion takes a seat (`booked < capacity`) and the first student off the
+ * waitlist in one transaction. Returns who was promoted.
+ */
+export async function fillFromWaitlist(
+  data: DataService,
+  input: { tenantId: string; classId: string; slot: string; now: string },
+): Promise<Array<{ userId: string; bookingId: string }>> {
+  const { tenantId, classId, slot } = input;
+  const sessionId = sessionIdOf(classId, slot);
+  const promoted: Array<{ userId: string; bookingId: string }> = [];
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; ) {
+    const [current, queue] = await Promise.all([
+      data.entities.session.get({ tenantId, classId, slot }).go({ consistent: true }),
+      queueOf(data, tenantId, sessionId),
+    ]);
+    const s = current.data;
+    const next: Waiter | undefined = queue[0];
+    if (!s || s.cancelled || !next || s.booked >= s.capacity) return promoted;
+    const bookingId = randomUUID();
+    const { canceled, data: results } = await data.transaction
+      .write(({ session, booking, waitlist }) => [
+        waitlist
+          .delete({ tenantId, sessionId, userId: next.userId })
+          .where((a, op) => op.exists(a.joinedAt))
+          .commit(),
+        booking
+          .create({
+            tenantId,
+            sessionId,
+            userId: next.userId,
+            bookingId,
+            classId,
+            slot,
+            startsAt: s.startsAt,
+            venue: s.venue,
+            createdAt: input.now,
+            fromWaitlist: true,
+          })
+          .commit(),
+        session
+          .patch({ tenantId, classId, slot })
+          .add({ booked: 1 })
+          .subtract({ waiting: 1 })
+          .where(
+            (a, op) =>
+              `${op.name(a.booked)} < ${op.name(a.capacity)} AND ${op.gt(a.waiting, 0)} AND ${op.eq(a.cancelled, false)}`,
+          )
+          .commit(),
+      ])
+      .go();
+    if (!canceled) {
+      promoted.push({ userId: next.userId, bookingId });
+      attempt = 1;
+      continue;
+    }
+    if (results[1]?.code === 'ConditionalCheckFailed') {
+      await leaveWaitlist(data, { tenantId, userId: next.userId, classId, slot });
+    }
+    attempt++;
+    await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
+  }
+  throw new Error(`Filling ${sessionId} from its waitlist kept conflicting`);
+}
+
+/** The sessions a student is waiting for, with their place in each queue (1 is next). */
+export async function waitlistOf(data: DataService, tenantId: string, userId: string) {
+  const mine = await data.entities.waitlist.query.byUser({ tenantId, userId }).go({ pages: 'all' });
+  return Promise.all(
+    mine.data.map(async (w) => {
+      const queue = await queueOf(data, tenantId, w.sessionId);
+      const place = queue.findIndex((q) => q.userId === userId) + 1;
+      return { sessionId: w.sessionId, classId: w.classId, slot: w.slot, place };
+    }),
+  );
 }
 
 /** A student's bookings, oldest first (gsi1: `USER#<id>` / `BOOKING#<startsAt>#…`). */
