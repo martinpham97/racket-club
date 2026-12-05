@@ -627,4 +627,87 @@ describe('booking', () => {
     const bad = await t.send(owner, 'PUT', '/admin/settings/booking', { cancelCutoffHours: -1 });
     expect((await bad.json()) as unknown).toMatchObject({ error: 'invalid' });
   });
+
+  describe('waitlist', () => {
+    const join = (t: Awaited<ReturnType<typeof setup>>, user: string, slot: string) =>
+      t.send(user, 'POST', '/waitlist', { classId: t.classId, slot });
+
+    it('queues students for a full session and gives the next one a freed seat', async () => {
+      const t = await setup(1);
+      const first = t.slots[0] as string;
+      const [sam, linh, an] = [person('sam'), person('linh'), person('an')];
+      const early = await join(t, linh, first);
+      expect([early.status, await early.json()]).toEqual([409, { error: 'not-full' }]);
+
+      await t.book(sam, first);
+      expect((await join(t, linh, first)).status).toBe(201);
+      t.clock.advance(1000);
+      expect((await join(t, an, first)).status).toBe(201);
+      expect(await (await join(t, an, first)).json()).toEqual({ error: 'already-waiting' });
+      expect(await (await join(t, sam, first)).json()).toEqual({ error: 'already-booked' });
+      expect((await t.sessions(an))[0]).toMatchObject({
+        spotsLeft: 0,
+        waiting: 2,
+        waitlistPlace: 2,
+      });
+      expect((await (await t.send(an, 'GET', '/me/bookings')).json()) as unknown).toMatchObject({
+        waitlist: [{ slot: first, place: 2, className: { en: 'Beginners' } }],
+      });
+
+      const freed = await t.cancel(sam, first);
+      expect(await freed.json()).toMatchObject({ promoted: { userId: 'linh' } });
+      expect((await t.mine(linh)).upcoming).toMatchObject([{ slot: first }]);
+      expect((await t.sessions(an))[0]).toMatchObject({
+        spotsLeft: 0,
+        waiting: 1,
+        waitlistPlace: 1,
+      });
+
+      const leave = `/waitlist/${t.classId}/${encodeURIComponent(first)}`;
+      expect((await t.send(an, 'DELETE', leave)).status).toBe(200);
+      expect((await t.send(an, 'DELETE', leave)).status).toBe(404);
+      expect(await (await t.cancel(linh, first)).json()).toMatchObject({ promoted: null });
+      expect((await t.sessions(an))[0]).toMatchObject({
+        spotsLeft: 1,
+        waiting: 0,
+        waitlistPlace: null,
+      });
+    });
+
+    it('has the same gate as booking', async () => {
+      const t = await setup(1);
+      const first = t.slots[0] as string;
+      await t.book(person('sam'), first);
+      const bad = await t.send(person('linh'), 'POST', '/waitlist', { classId: t.classId });
+      expect(bad.status).toBe(400);
+      const missing = await t.send(person('linh'), 'POST', '/waitlist', {
+        classId: t.classId,
+        slot: 'x',
+      });
+      expect(missing.status).toBe(404);
+      t.clock.advance(Date.parse(first) - Date.parse('2026-12-01T00:00:00.000Z'));
+      expect(await (await join(t, person('linh'), first)).json()).toEqual({ error: 'closed' });
+    });
+
+    it('gives seats the coach adds to the students already waiting', async () => {
+      const t = await setup(1);
+      const first = t.slots[0] as string;
+      await t.book(person('sam'), first);
+      await join(t, person('linh'), first);
+      t.clock.advance(1000);
+      await join(t, person('an'), first);
+      t.clock.advance(1000);
+      await join(t, person('bao'), first);
+
+      const raised = await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, { capacity: 3 });
+      expect(raised.status).toBe(200);
+      expect((await t.mine(person('linh'))).upcoming).toMatchObject([{ slot: first }]);
+      expect((await t.mine(person('an'))).upcoming).toMatchObject([{ slot: first }]);
+      expect((await t.sessions(person('bao')))[0]).toMatchObject({
+        spotsLeft: 0,
+        waiting: 1,
+        waitlistPlace: 1,
+      });
+    });
+  });
 });

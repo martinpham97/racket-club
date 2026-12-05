@@ -157,6 +157,11 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         capacity: { type: 'number', required: true },
         /** Seats taken. Only changed inside the booking transaction (condition booked < capacity). */
         booked: { type: 'number', required: true, default: 0 },
+        /**
+         * Students on the waitlist. Changes in the same transaction as the waitlist itself, so a
+         * cancel that finds nobody waiting can require `waiting = 0` and never miss a join.
+         */
+        waiting: { type: 'number', required: true, default: 0 },
         cancelled: { type: 'boolean', required: true, default: false },
         /** Added by hand rather than generated: class edits leave its times alone. */
         oneOff: { type: 'boolean', required: true, default: false },
@@ -193,6 +198,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         venue: { type: 'string' },
         /** Set when the coach cancels the session; the booking is kept for invoices. */
         sessionCancelled: { type: 'boolean', required: true, default: false },
+        /** A seat given from the waitlist (the stream adds booking.promoted). */
+        fromWaitlist: { type: 'boolean' },
         createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {
@@ -204,6 +211,33 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
           index: 'gsi1',
           pk: key('gsi1pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
           sk: key('gsi1sk', 'BOOKING#${startsAt}#${sessionId}', ['startsAt', 'sessionId']),
+        },
+      },
+    },
+    config,
+  );
+
+  /** A student waiting for a seat in a full session; promoted in the order they joined. */
+  const waitlist = new Entity(
+    {
+      model: { entity: 'waitlist', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        sessionId: { type: 'string', required: true, readOnly: true },
+        userId: { type: 'string', required: true, readOnly: true },
+        classId: { type: 'string', required: true, readOnly: true },
+        slot: { type: 'string', required: true, readOnly: true },
+        joinedAt: { type: 'string', required: true, readOnly: true },
+      },
+      indexes: {
+        queue: {
+          pk: key('pk', 'T#${tenantId}#SESSION#${sessionId}', ['tenantId', 'sessionId']),
+          sk: key('sk', 'WAIT#${userId}', ['userId']),
+        },
+        byUser: {
+          index: 'gsi1',
+          pk: key('gsi1pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          sk: key('gsi1sk', 'WAIT#${sessionId}', ['sessionId']),
         },
       },
     },
@@ -258,7 +292,7 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
-  return new Service({ settings, user, class: klass, session, booking, invoice }, config);
+  return new Service({ settings, user, class: klass, session, booking, waitlist, invoice }, config);
 }
 
 export type DataService = ReturnType<typeof createEntities>;

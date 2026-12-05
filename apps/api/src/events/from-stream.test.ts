@@ -54,8 +54,30 @@ describe('domainEventsFrom', () => {
       bookingId: 'b1',
       sessionId: booking.sessionId,
       userId: 'u1',
-      promotedUserId: null,
     });
+  });
+
+  it('adds booking.promoted for a seat given from the waitlist, with its own id', () => {
+    const events = domainEventsFrom(record('INSERT', { new: { ...booking, fromWaitlist: true } }));
+    expect(events.map((e) => [e.id, e.name])).toEqual([
+      ['rec-1', 'booking.created'],
+      ['rec-1#promoted', 'booking.promoted'],
+    ]);
+    expect(events[1]?.payload).toEqual({
+      bookingId: 'b1',
+      sessionId: booking.sessionId,
+      userId: 'u1',
+    });
+  });
+
+  it('turns joining a waitlist into booking.waitlisted', () => {
+    const entry = { ...booking, __edb_e__: 'waitlist', sk: 'WAIT#u1', joinedAt: 'x' };
+    expect(domainEventsFrom(record('INSERT', { new: entry }))[0]).toMatchObject({
+      name: 'booking.waitlisted',
+      payload: { sessionId: booking.sessionId, userId: 'u1' },
+    });
+    // Leaving or being promoted is told by the booking, not the waitlist entry.
+    expect(domainEventsFrom(record('REMOVE', { old: entry }))).toEqual([]);
   });
 
   it('turns new users and invoices into user.registered and invoice.created', () => {

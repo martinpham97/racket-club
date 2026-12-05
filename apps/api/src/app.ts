@@ -159,14 +159,17 @@ export function createApp(deps: AppDeps) {
     const tenantId = c.get('tenantId');
     const now = clock.now();
     const to = new Date(now.getTime() + SESSION_DAYS * 86_400_000);
-    const [sessions, classes, mine, rules] = await Promise.all([
+    const userId = (c.get('user') as AuthUser).id;
+    const [sessions, classes, mine, waiting, rules] = await Promise.all([
       deps.bookings.sessionsBetween(tenantId, now.toISOString(), to.toISOString()),
       deps.schedule.listClasses(tenantId),
-      deps.bookings.bookingsOf(tenantId, (c.get('user') as AuthUser).id),
+      deps.bookings.bookingsOf(tenantId, userId),
+      deps.bookings.waitlistOf(tenantId, userId),
       rulesFor(c),
     ]);
     const byId = new Map(classes.map((k) => [k.classId, k]));
     const booked = new Set(mine.map((b) => b.sessionId));
+    const places = new Map(waiting.map((w) => [w.sessionId, w.place]));
     return c.json(
       sessions.flatMap((s) => {
         const cls = byId.get(s.classId);
@@ -186,6 +189,9 @@ export function createApp(deps: AppDeps) {
             cancelled: s.cancelled,
             open: checkBooking(s, now, rules).kind === 'open',
             bookedByMe: booked.has(s.sessionId),
+            waiting: s.waiting,
+            /** The student's place on this session's waitlist (1 is next), or null. */
+            waitlistPlace: places.get(s.sessionId) ?? null,
           },
         ];
       }),
@@ -266,15 +272,55 @@ export function createApp(deps: AppDeps) {
       (c.get('user') as AuthUser).id,
       classId,
       slot,
+      clock.now().toISOString(),
     );
     if (result.kind === 'cancelled') return c.json(result);
     return c.json({ error: result.reason }, result.reason === 'not-booked' ? 404 : 409);
   });
 
+  // A full session's waitlist. Same gate as booking: approved, and bookings still open.
+  app.post('/waitlist', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    if (typeof body.classId !== 'string' || typeof body.slot !== 'string') {
+      return c.json({ error: 'invalid', fields: ['classId', 'slot'] }, 400);
+    }
+    const rules = await mayBook(c);
+    if (!rules) return c.json({ error: 'awaiting-approval' }, 409);
+    const found = await deps.schedule.getClass(tenantId, body.classId);
+    const session = found?.sessions.find((s) => s.slot === body.slot);
+    if (!session) return c.json({ error: 'not found' }, 404);
+    const now = clock.now();
+    const check = checkBooking(session, now, rules);
+    if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
+    const result = await deps.bookings.joinWaitlist(
+      tenantId,
+      (c.get('user') as AuthUser).id,
+      body.classId,
+      body.slot,
+      now.toISOString(),
+    );
+    if (result.kind === 'joined') return c.json(result, 201);
+    return c.json({ error: result.reason }, 409);
+  });
+
+  app.delete('/waitlist/:classId/:slot', signedIn, async (c) => {
+    const result = await deps.bookings.leaveWaitlist(
+      c.get('tenantId'),
+      (c.get('user') as AuthUser).id,
+      c.req.param('classId'),
+      c.req.param('slot'),
+    );
+    if (result.kind === 'left') return c.json(result);
+    return c.json({ error: result.reason }, 404);
+  });
+
   app.get('/me/bookings', signedIn, async (c) => {
     const tenantId = c.get('tenantId');
-    const [mine, classes, rules] = await Promise.all([
-      deps.bookings.bookingsOf(tenantId, (c.get('user') as AuthUser).id),
+    const userId = (c.get('user') as AuthUser).id;
+    const [mine, waiting, classes, rules] = await Promise.all([
+      deps.bookings.bookingsOf(tenantId, userId),
+      deps.bookings.waitlistOf(tenantId, userId),
       deps.schedule.listClasses(tenantId),
       rulesFor(c),
     ]);
@@ -287,9 +333,31 @@ export function createApp(deps: AppDeps) {
       cancellable: !b.sessionCancelled && checkCancel(b, now, rules).kind === 'allowed',
     }));
     const past = (b: { startsAt: string }) => Date.parse(b.startsAt) <= now.getTime();
+    // Sessions they wait for, with where and when (the waitlist keeps only the slot).
+    const found = await Promise.all(
+      [...new Set(waiting.map((w) => w.classId))].map((id) => deps.schedule.getClass(tenantId, id)),
+    );
+    const sessions = new Map(found.flatMap((f) => f?.sessions ?? []).map((s) => [s.sessionId, s]));
+    const waitlist = waiting.flatMap((w) => {
+      const s = sessions.get(w.sessionId);
+      if (!s || s.cancelled || past(s)) return [];
+      return [
+        {
+          classId: w.classId,
+          slot: w.slot,
+          place: w.place,
+          startsAt: s.startsAt,
+          venue: s.venue,
+          className: byId.get(w.classId)?.name ?? { en: '', vi: null },
+          timeZone: byId.get(w.classId)?.timeZone ?? 'UTC',
+        },
+      ];
+    });
+    waitlist.sort((x, y) => x.startsAt.localeCompare(y.startsAt));
     return c.json({
       upcoming: view.filter((b) => !past(b)),
       past: view.filter(past).reverse(),
+      waitlist,
       cancelCutoffHours: rules.cancelCutoffHours,
     });
   });
@@ -470,6 +538,10 @@ export function createApp(deps: AppDeps) {
       await deps.schedule.addSession(tenantId, classId, a, { oneOff: false });
     }
     for (const slot of plan.cancels) await deps.schedule.cancelSession(tenantId, classId, slot);
+    // New seats go to the students already waiting, in order, before anyone else can take them.
+    for (const s of resized.filter((s) => s.waiting > 0 && cls.capacity > s.capacity)) {
+      await deps.bookings.fillFromWaitlist(tenantId, classId, s.slot, now.toISOString());
+    }
     return c.json({
       class: cls,
       sessions: {
