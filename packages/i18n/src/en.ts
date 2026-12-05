@@ -194,6 +194,18 @@ export default {
       addTitle: 'Add a one-off session',
       add: 'Add session',
     },
+    roster: {
+      open: 'Roster',
+      title: 'Roster',
+      backToClass: 'Back to the class',
+      present: '{present} of {total} here',
+      empty: 'Nobody has booked this session.',
+      cancelled: 'This session is cancelled.',
+      waiting:
+        '{count, plural, one {# tick is} other {# ticks are}} saved on this phone and will sync when you are back online.',
+      synced: 'All ticks saved.',
+      offlineCopy: 'Offline: showing the roster as it was last loaded.',
+    },
   },
   settings: {
     language: 'Language',

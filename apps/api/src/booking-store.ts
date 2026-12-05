@@ -1,3 +1,4 @@
+import type { AttendanceTick } from '@racket-club/core';
 import type {
   BookSeatsResult,
   CancelOwnResult,
@@ -20,6 +21,7 @@ export interface WaitlistEntry {
 /** A student's booking, as they see it in My bookings. */
 export interface BookingRecord {
   bookingId: string;
+  userId: string;
   sessionId: string;
   classId: string;
   slot: string;
@@ -27,7 +29,16 @@ export interface BookingRecord {
   venue: string;
   /** The coach cancelled the session; the booking stays for invoices. */
   sessionCancelled: boolean;
+  /** Ticked present or absent by the coach, or null if not yet. */
+  attended: boolean | null;
   createdAt: string;
+}
+
+/** What happened to one attendance tick. */
+export interface TickOutcome {
+  userId: string;
+  /** `unchanged`: a newer (or the same) tick is already saved; `not-booked`: no such booking. */
+  outcome: 'saved' | 'unchanged' | 'not-booked';
 }
 
 /** Seats and bookings: what students do. Capacity is enforced here, never read-then-write. */
@@ -75,6 +86,16 @@ export interface BookingStore {
   ): Promise<Array<{ userId: string; bookingId: string }>>;
   /** The user's own bookings, in start order. */
   bookingsOf(tenantId: string, userId: string): Promise<BookingRecord[]>;
+  /** Everyone booked into one session. */
+  roster(tenantId: string, classId: string, slot: string): Promise<BookingRecord[]>;
+  /** Save attendance ticks; each applies only if newer than the one saved. */
+  markAttendance(
+    tenantId: string,
+    classId: string,
+    slot: string,
+    ticks: AttendanceTick[],
+    by: string,
+  ): Promise<TickOutcome[]>;
   /** Sessions of every class starting in [from, to), in start order. */
   sessionsBetween(tenantId: string, from: string, to: string): Promise<SessionRecord[]>;
 }

@@ -229,3 +229,16 @@ a.rc-button {
   align-items: center;
   gap: calc(var(--rc-space-unit, 4px) * 3);
 }
+/* A roster tick: the whole row is the tap target, big enough for a thumb at the court. */
+.rc-tick {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--rc-space-unit, 4px) * 3);
+  min-height: calc(var(--rc-space-unit, 4px) * 11);
+  cursor: pointer;
+}
+.rc-tick input {
+  width: calc(var(--rc-space-unit, 4px) * 6);
+  height: calc(var(--rc-space-unit, 4px) * 6);
+  accent-color: var(--rc-color-primary);
+}

@@ -396,6 +396,57 @@ export async function waitlistOf(data: DataService, tenantId: string, userId: st
   );
 }
 
+const isConditionFailure = (err: unknown) =>
+  /ConditionalCheckFailed/.test(
+    `${(err as { cause?: { name?: string } })?.cause?.name ?? ''} ${String(err)}`,
+  );
+
+/** Everyone booked into a session, read consistently. */
+export async function rosterOf(data: DataService, tenantId: string, classId: string, slot: string) {
+  const res = await data.entities.booking.query
+    .roster({ tenantId, sessionId: sessionIdOf(classId, slot) })
+    .go({ pages: 'all', consistent: true });
+  return res.data;
+}
+
+/**
+ * Save attendance ticks. Each one writes its booking on condition that no tick is saved yet or
+ * the saved one is older, so ticks queued offline and sent twice, or arriving after a newer tick,
+ * change nothing. Ticks are independent: one student's booking per write.
+ */
+export async function markAttendance(
+  data: DataService,
+  input: {
+    tenantId: string;
+    classId: string;
+    slot: string;
+    ticks: Array<{ userId: string; attended: boolean; at: string }>;
+    by: string;
+  },
+): Promise<Array<{ userId: string; outcome: 'saved' | 'unchanged' | 'not-booked' }>> {
+  const { tenantId, classId, slot, by } = input;
+  const sessionId = sessionIdOf(classId, slot);
+  return Promise.all(
+    input.ticks.map(async ({ userId, attended, at }) => {
+      try {
+        await data.entities.booking
+          .patch({ tenantId, sessionId, userId })
+          .set({ attended, attendanceAt: at, attendanceBy: by })
+          .where(
+            (a, op) =>
+              `(${op.notExists(a.attendanceAt)} OR ${op.lt(a.attendanceAt, at)}) AND ${op.eq(a.sessionCancelled, false)}`,
+          )
+          .go({ response: 'none' });
+        return { userId, outcome: 'saved' as const };
+      } catch (err) {
+        if (!isConditionFailure(err)) throw err;
+        const found = await data.entities.booking.get({ tenantId, sessionId, userId }).go();
+        return { userId, outcome: found.data ? ('unchanged' as const) : ('not-booked' as const) };
+      }
+    }),
+  );
+}
+
 /** A student's bookings, oldest first (gsi1: `USER#<id>` / `BOOKING#<startsAt>#…`). */
 export async function bookingsOf(data: DataService, tenantId: string, userId: string) {
   const res = await data.entities.booking.query.byUser({ tenantId, userId }).go({ pages: 'all' });

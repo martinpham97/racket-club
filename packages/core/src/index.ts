@@ -1,3 +1,4 @@
+export * from './attendance';
 export * from './booking';
 export * from './branding';
 export * from './clock';

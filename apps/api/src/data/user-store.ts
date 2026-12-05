@@ -90,5 +90,13 @@ export function dynamoUserStore(data: DataService): UserStore {
       await users.patch({ tenantId, userId }).set({ approvedAt: now }).go();
       return toProfile({ ...row, approvedAt: now });
     },
+
+    async getMany(tenantId, userIds) {
+      if (userIds.length === 0) return [];
+      // ElectroDB splits into BatchGetItem calls of 100 and retries unprocessed keys.
+      const res = await users.get(userIds.map((userId) => ({ tenantId, userId }))).go();
+      if (res.unprocessed.length) throw new Error(`${res.unprocessed.length} users not read`);
+      return res.data.map(toProfile);
+    },
   };
 }

@@ -36,6 +36,8 @@ export interface UserStore {
   ): Promise<UserProfile>;
   /** The coach lets a student book (see core awaitsApproval). Null if there is no such user. */
   approve(tenantId: string, userId: string, now: string): Promise<UserProfile | null>;
+  /** The users that exist among `userIds`, in no particular order. */
+  getMany(tenantId: string, userIds: string[]): Promise<UserProfile[]>;
 }
 
 /** The role a user is listed under: the highest they hold. */
@@ -73,6 +75,9 @@ export function memoryUserStore(): UserStore {
       const next = { ...current, approvedAt: current.approvedAt ?? now };
       users.set(key(t, userId), next);
       return next;
+    },
+    async getMany(t, userIds) {
+      return userIds.flatMap((id) => users.get(key(t, id)) ?? []);
     },
   };
 }

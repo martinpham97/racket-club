@@ -6,11 +6,28 @@ import {
   fillFromWaitlist,
   joinWaitlist,
   leaveWaitlist,
+  markAttendance,
+  rosterOf,
   sessionsBetween,
   waitlistOf,
 } from './bookings';
 import type { DataService } from './entities';
 import { toSession } from './schedule-store';
+
+type BookingItem = Awaited<ReturnType<typeof bookingsOf>>[number];
+
+const toBooking = (b: BookingItem): BookingRecord => ({
+  bookingId: b.bookingId,
+  userId: b.userId,
+  sessionId: b.sessionId,
+  classId: b.classId,
+  slot: b.slot,
+  startsAt: b.startsAt,
+  venue: b.venue ?? '',
+  sessionCancelled: b.sessionCancelled,
+  attended: b.attended ?? null,
+  createdAt: b.createdAt,
+});
 
 export function dynamoBookingStore(data: DataService): BookingStore {
   return {
@@ -26,20 +43,13 @@ export function dynamoBookingStore(data: DataService): BookingStore {
     fillFromWaitlist: (tenantId, classId, slot, now) =>
       fillFromWaitlist(data, { tenantId, classId, slot, now }),
     async bookingsOf(tenantId, userId) {
-      const rows = await bookingsOf(data, tenantId, userId);
-      return rows.map(
-        (b): BookingRecord => ({
-          bookingId: b.bookingId,
-          sessionId: b.sessionId,
-          classId: b.classId,
-          slot: b.slot,
-          startsAt: b.startsAt,
-          venue: b.venue ?? '',
-          sessionCancelled: b.sessionCancelled,
-          createdAt: b.createdAt,
-        }),
-      );
+      return (await bookingsOf(data, tenantId, userId)).map(toBooking);
     },
+    async roster(tenantId, classId, slot) {
+      return (await rosterOf(data, tenantId, classId, slot)).map(toBooking);
+    },
+    markAttendance: (tenantId, classId, slot, ticks, by) =>
+      markAttendance(data, { tenantId, classId, slot, ticks, by }),
     async sessionsBetween(tenantId, from, to) {
       return (await sessionsBetween(data, tenantId, from, to)).map(toSession);
     },

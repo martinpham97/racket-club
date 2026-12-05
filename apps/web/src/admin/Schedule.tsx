@@ -437,6 +437,11 @@ function SessionRow({
       <span className="rc-muted">
         {s.venue} · {t('schedule.sessions.booked', { booked: s.booked, capacity: s.capacity })}
       </span>
+      {!s.cancelled && (
+        <Link to={`/admin/schedule/${cls.classId}/sessions/${encodeURIComponent(s.slot)}`}>
+          {t('schedule.roster.open')}
+        </Link>
+      )}
       <span className="rc-badges">
         {s.cancelled && <span className="rc-badge">{t('schedule.sessions.cancelledBadge')}</span>}
         {s.movedByHand && <span className="rc-badge">{t('schedule.sessions.movedBadge')}</span>}

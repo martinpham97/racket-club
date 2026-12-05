@@ -7,6 +7,7 @@ import {
   checkBooking,
   checkCancel,
   generateSessions,
+  parseAttendanceTicks,
   parseBookingRules,
   parseClassEdit,
   parseClassTemplate,
@@ -609,6 +610,65 @@ export function createApp(deps: AppDeps) {
     if (result.kind === 'cancelled') return c.json(result);
     const r = refused(result.reason);
     return c.json(r.body, r.status);
+  });
+
+  // ---- Roster and attendance (coach and staff, at the court) -----------------------
+
+  app.get('/admin/classes/:classId/sessions/:slot/roster', coachOrStaff, async (c) => {
+    const tenantId = c.get('tenantId');
+    const { classId, slot } = c.req.param();
+    const found = await deps.schedule.getClass(tenantId, classId);
+    const session = found?.sessions.find((s) => s.slot === slot);
+    if (!found || !session) return c.json({ error: 'not found' }, 404);
+    const roster = await deps.bookings.roster(tenantId, classId, slot);
+    const people = new Map(
+      (
+        await deps.users.getMany(
+          tenantId,
+          roster.map((b) => b.userId),
+        )
+      ).map((u) => [u.userId, u]),
+    );
+    const students = roster
+      .map((b) => ({
+        userId: b.userId,
+        name: people.get(b.userId)?.name ?? b.userId,
+        attended: b.attended,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return c.json({
+      session: {
+        classId,
+        slot,
+        startsAt: session.startsAt,
+        venue: session.venue,
+        cancelled: session.cancelled,
+        className: found.class.name,
+        timeZone: found.class.timeZone,
+      },
+      students,
+    });
+  });
+
+  // Ticks may arrive late and more than once (queued on the phone while offline): each one is
+  // saved only if it is newer than what is saved, so replays change nothing.
+  app.post('/admin/classes/:classId/sessions/:slot/attendance', coachOrStaff, async (c) => {
+    const tenantId = c.get('tenantId');
+    const { classId, slot } = c.req.param();
+    const parsed = parseAttendanceTicks(await c.req.json().catch(() => null), clock.now());
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    const found = await deps.schedule.getClass(tenantId, classId);
+    const session = found?.sessions.find((s) => s.slot === slot);
+    if (!session) return c.json({ error: 'not found' }, 404);
+    if (session.cancelled) return c.json({ error: 'cancelled' }, 409);
+    const results = await deps.bookings.markAttendance(
+      tenantId,
+      classId,
+      slot,
+      parsed.value,
+      (c.get('user') as AuthUser).id,
+    );
+    return c.json({ results });
   });
 
   // ---- Admin: branding and appearance --------------------------------------------
