@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router';
 import { App } from './App';
 import { configureApi } from './api';
 import { completeSignIn } from './auth/cognito';
@@ -25,7 +26,9 @@ async function start() {
 
     root.render(
       <StrictMode>
-        <App config={config} signInError={signInError} />
+        <BrowserRouter>
+          <App config={config} signInError={signInError} />
+        </BrowserRouter>
       </StrictMode>,
     );
   } catch (err) {

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link, Route, Routes } from 'react-router';
+import { ClassPage, NewClass, ScheduleList } from './admin/Schedule';
 import { api } from './api';
 import { currentIdToken, signOut, startSignIn } from './auth/cognito';
 import type { AppConfig, Me } from './config';
@@ -9,9 +11,10 @@ import { MockSignIn } from './MockSignIn';
 import { Onboarding } from './Onboarding';
 
 /**
- * Phase 0 shell: branding, theme layout, language switch, sign-in (mock locally, Cognito in
- * AWS), first-sign-in onboarding and the coach's Google sign-in setup. Booking screens arrive in
- * Phase 1. Every colour comes from --rc-* theme variables.
+ * The shell: branding, theme layout, language switch, sign-in (mock locally, Cognito in AWS),
+ * first-sign-in onboarding, then the screens by route. The coach and staff get the admin
+ * schedule; only the coach changes it (the API checks roles too). Every colour comes from
+ * --rc-* theme variables.
  */
 export function App({ config, signInError }: { config: AppConfig; signInError?: boolean }) {
   const { t, i18n } = useTranslation();
@@ -44,6 +47,15 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
   };
 
   const signedOut = !checking && !me;
+  const isOwner = me?.roles.includes('owner') ?? false;
+  const isStaff = isOwner || (me?.roles.includes('staff') ?? false);
+  /** An admin screen: the coach and staff only, or the coach alone when `ownerOnly`. */
+  const admin = (screen: ReactNode, ownerOnly = false) =>
+    (ownerOnly ? isOwner : isStaff) ? (
+      screen
+    ) : (
+      <p className="rc-card">{t('schedule.notAllowed')}</p>
+    );
 
   return (
     <div
@@ -93,28 +105,40 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
         {me?.needsOnboarding && <Onboarding me={me} onDone={setMe} />}
 
         {me && !me.needsOnboarding && (
-          <>
-            <section className="rc-card">
-              <h2>{t('home.welcome', { name: me.name })}</h2>
-              <p>
-                {me.email} ({me.roles.join(', ')})
-              </p>
-              <button type="button" className="rc-button rc-button-secondary" onClick={leave}>
-                {t('auth.signOut')}
-              </button>
-            </section>
-            {me.roles.includes('owner') && <GoogleSetup />}
-          </>
+          <Routes>
+            <Route path="/admin/schedule" element={admin(<ScheduleList canEdit={isOwner} />)} />
+            <Route path="/admin/schedule/new" element={admin(<NewClass />, true)} />
+            <Route
+              path="/admin/schedule/:classId"
+              element={admin(<ClassPage canEdit={isOwner} />)}
+            />
+            <Route
+              path="*"
+              element={
+                <>
+                  <section className="rc-card">
+                    <h2>{t('home.welcome', { name: me.name })}</h2>
+                    <p>
+                      {me.email} ({me.roles.join(', ')})
+                    </p>
+                    <button type="button" className="rc-button rc-button-secondary" onClick={leave}>
+                      {t('auth.signOut')}
+                    </button>
+                  </section>
+                  {isOwner && <GoogleSetup />}
+                  <section className="rc-card">
+                    <h2>{t('plugins.title')}</h2>
+                    <ul>
+                      {config.plugins.map((p) => (
+                        <li key={p.id}>{p.name[lang]}</li>
+                      ))}
+                    </ul>
+                  </section>
+                </>
+              }
+            />
+          </Routes>
         )}
-
-        <section className="rc-card">
-          <h2>{t('plugins.title')}</h2>
-          <ul>
-            {config.plugins.map((p) => (
-              <li key={p.id}>{p.name[lang]}</li>
-            ))}
-          </ul>
-        </section>
       </main>
 
       <nav className="rc-nav" aria-label={t('nav.main')}>
@@ -122,6 +146,7 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
         <a href="/sessions">{t('nav.sessions')}</a>
         <a href="/inbox">{t('nav.inbox')}</a>
         <a href="/profile">{t('nav.profile')}</a>
+        {isStaff && <Link to="/admin/schedule">{t('nav.admin')}</Link>}
       </nav>
     </div>
   );
