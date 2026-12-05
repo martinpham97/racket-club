@@ -37,6 +37,9 @@ AWS APIs over HTTPS on `127.0.0.1:9297`. It backs `pnpm dev` and `pnpm test:int`
   path: a table write appears on the DynamoDB stream (`INSERT` with the new image), is published
   with `PutEvents` (the test plays the publisher Lambda from task 0.4), and an EventBridge rule
   delivers it to SQS.
+- `apps/api/src/data/schedule-store.int.test.ts` (task 1.5): a class and its sessions are written
+  in one transaction (nothing when the class exists), read back in start order, edited, and
+  booked by slot up to capacity.
 - `apps/api/src/data/bookings.int.test.ts`: 20 parallel bookings for the last seat give exactly
   one booking; 20 parallel bookings for an empty 5-seat session give exactly five; a double tap
   books once; cancelled and missing sessions take no seat. Removing the `booked < capacity`

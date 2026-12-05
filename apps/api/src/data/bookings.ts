@@ -4,6 +4,8 @@ import { sessionIdOf } from './entities';
 export interface BookSeatInput {
   tenantId: string;
   classId: string;
+  /** The session's slot (its identity) and current start. */
+  slot: string;
   startsAt: string;
   userId: string;
   bookingId: string;
@@ -23,14 +25,14 @@ const MAX_ATTEMPTS = 8;
  * so parallel requests for the last seat can never overbook.
  */
 export async function bookSeat(data: DataService, input: BookSeatInput): Promise<BookSeatResult> {
-  const { tenantId, classId, startsAt, userId } = input;
-  const sessionId = sessionIdOf(classId, startsAt);
+  const { tenantId, classId, slot, startsAt, userId } = input;
+  const sessionId = sessionIdOf(classId, slot);
 
   for (let attempt = 1; ; attempt++) {
     const { canceled, data: results } = await data.transaction
       .write(({ session, booking }) => [
         session
-          .patch({ tenantId, classId, startsAt })
+          .patch({ tenantId, classId, slot })
           .add({ booked: 1 })
           .where(
             (a, op) =>
@@ -44,6 +46,7 @@ export async function bookSeat(data: DataService, input: BookSeatInput): Promise
             userId,
             bookingId: input.bookingId,
             classId,
+            slot,
             startsAt,
             createdAt: input.createdAt,
           })
@@ -57,7 +60,7 @@ export async function bookSeat(data: DataService, input: BookSeatInput): Promise
       return { kind: 'rejected', reason: 'already-booked' };
     if (seat?.code === 'ConditionalCheckFailed') {
       // The condition fails alike for a full, cancelled or missing session; tell them apart.
-      const current = await data.entities.session.get({ tenantId, classId, startsAt }).go();
+      const current = await data.entities.session.get({ tenantId, classId, slot }).go();
       const s = current.data;
       return { kind: 'rejected', reason: s && !s.cancelled ? 'full' : 'unavailable' };
     }

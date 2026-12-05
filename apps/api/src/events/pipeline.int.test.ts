@@ -72,11 +72,20 @@ describe('domain events (stream -> EventBridge -> SQS -> worker)', () => {
     const classId = `class-${randomUUID()}`;
     const startsAt = '2026-12-07T07:00:00.000Z';
     await deps.db.data.entities.session
-      .create({ tenantId, classId, startsAt, endsAt: startsAt, coachId: 'coach', capacity: 10 })
+      .create({
+        tenantId,
+        classId,
+        slot: startsAt,
+        startsAt,
+        endsAt: startsAt,
+        coachId: 'coach',
+        capacity: 10,
+      })
       .go();
     const booked = await bookSeat(deps.db.data, {
       tenantId,
       classId,
+      slot: startsAt,
       startsAt,
       userId: 'linh',
       bookingId: randomUUID(),

@@ -5,9 +5,18 @@
  *
  */
 import { randomUUID } from 'node:crypto';
-import { addDays, type Clock, fromLocal, toLocal } from '@racket-club/core';
+import {
+  addDays,
+  type ClassTemplate,
+  type Clock,
+  fromLocal,
+  generateSessions,
+  toLocal,
+} from '@racket-club/core';
 import { bookSeat } from './data/bookings';
 import type { DataService } from './data/entities';
+import { dynamoScheduleStore } from './data/schedule-store';
+import { newClass } from './schedule-store';
 
 const TIMEZONE = 'Australia/Sydney';
 const CURRENCY = 'AUD';
@@ -51,40 +60,42 @@ const STUDENT_NAMES = [
   }),
 ] as Array<[string, string, string, 'en' | 'vi']>;
 
+type SeedClass = Omit<ClassTemplate, 'term'> & { classId: string };
+
 /** Weekly classes; `weekday` 1 = Monday. Times are wall-clock in the coach's timezone. */
-const CLASSES = [
+const CLASSES: SeedClass[] = [
   {
     classId: 'beginners',
-    name: 'Beginners',
-    level: 'Beginner',
+    name: { en: 'Beginners', vi: 'Người mới bắt đầu' },
+    level: 'beginner',
+    venue: 'Sports Hall, Court 1-3',
     weekday: 1,
-    hour: 18,
-    minute: 0,
+    startTime: { hour: 18, minute: 0 },
     durationMinutes: 90,
     capacity: 12,
-    priceCents: 2500,
+    price: { cents: 2500, per: 'session' },
   },
   {
     classId: 'intermediate',
-    name: 'Intermediate squad',
-    level: 'Intermediate',
+    name: { en: 'Intermediate squad', vi: null },
+    level: 'intermediate',
+    venue: 'Sports Hall, Court 1-3',
     weekday: 3,
-    hour: 19,
-    minute: 0,
+    startTime: { hour: 19, minute: 0 },
     durationMinutes: 90,
     capacity: 10,
-    priceCents: 3000,
+    price: { cents: 3000, per: 'session' },
   },
   {
     classId: 'weekend-drills',
-    name: 'Weekend drills',
-    level: 'All levels',
+    name: { en: 'Weekend drills', vi: 'Tập luyện cuối tuần' },
+    level: null,
+    venue: 'Sports Hall, Court 1-3',
     weekday: 6,
-    hour: 9,
-    minute: 0,
+    startTime: { hour: 9, minute: 0 },
     durationMinutes: 120,
     capacity: 16,
-    priceCents: 3500,
+    price: { cents: 3500, per: 'session' },
   },
 ];
 
@@ -134,40 +145,26 @@ export async function seedDemoData(data: DataService, clock: Clock, tenantId = '
   // The term starts on the Monday after today, in the coach's timezone.
   const today = toLocal(clock.now(), TIMEZONE);
   const termStart = addDays(today, (8 - today.weekday) % 7 || 7);
-  const sessions: Array<{ classId: string; startsAt: string; capacity: number; week: number }> = [];
-  for (const c of CLASSES) {
-    await data.entities.class
-      .create({
-        tenantId,
-        classId: c.classId,
-        coachId: 'coach',
-        name: c.name,
-        level: c.level,
-        venue: 'Sports Hall, Court 1-3',
-        capacity: c.capacity,
-        priceCents: c.priceCents,
-        currency: CURRENCY,
-        durationMinutes: c.durationMinutes,
-      })
-      .go();
-    for (let week = 0; week < WEEKS; week++) {
-      const date = addDays(termStart, week * 7 + (c.weekday - 1));
-      const start = fromLocal({ ...date, hour: c.hour, minute: c.minute }, TIMEZONE);
-      const startsAt = start.toISOString();
-      const endsAt = new Date(start.getTime() + c.durationMinutes * 60_000).toISOString();
-      await data.entities.session
-        .create({
-          tenantId,
-          classId: c.classId,
-          startsAt,
-          endsAt,
-          coachId: 'coach',
-          venue: 'Sports Hall',
-          capacity: c.capacity,
-        })
-        .go();
-      sessions.push({ classId: c.classId, startsAt, capacity: c.capacity, week });
-    }
+  const termEnd = addDays(termStart, WEEKS * 7 - 1);
+  const schedule = dynamoScheduleStore(data);
+  const sessions: Array<{
+    classId: string;
+    slot: string;
+    startsAt: string;
+    capacity: number;
+    week: number;
+  }> = [];
+  for (const { classId, ...template } of CLASSES) {
+    const t: ClassTemplate = { ...template, term: { start: termStart, end: termEnd } };
+    const generated = generateSessions(t, TIMEZONE);
+    await schedule.createClass(
+      tenantId,
+      newClass(t, { classId, coachId: 'coach', currency: CURRENCY, timeZone: TIMEZONE, now }),
+      generated,
+    );
+    generated.forEach((g, week) => {
+      sessions.push({ classId, slot: g.slot, startsAt: g.startsAt, capacity: t.capacity, week });
+    });
   }
 
   // Bookings for the first three weeks: each session 60-100% full, through the real transaction.
@@ -182,6 +179,7 @@ export async function seedDemoData(data: DataService, clock: Clock, tenantId = '
       const result = await bookSeat(data, {
         tenantId,
         classId: s.classId,
+        slot: s.slot,
         startsAt: s.startsAt,
         userId,
         bookingId: randomUUID(),
@@ -213,13 +211,13 @@ export async function seedDemoData(data: DataService, clock: Clock, tenantId = '
         currency: CURRENCY,
         lines: [
           {
-            description: `${c.name}, ${WEEKS}-week term`,
-            amountCents: c.priceCents * WEEKS,
+            description: `${c.name.en}, ${WEEKS}-week term`,
+            amountCents: c.price.cents * WEEKS,
             sourceKind: 'term',
             sourceRef: c.classId,
           },
         ],
-        totalCents: c.priceCents * WEEKS,
+        totalCents: c.price.cents * WEEKS,
         dueAt,
         createdAt: now,
       })

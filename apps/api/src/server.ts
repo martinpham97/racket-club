@@ -4,10 +4,12 @@ import config from '../../../racket-club.config';
 import { createApp } from './app';
 import { cognitoAuth, mockAuth } from './auth';
 import { createDb } from './data/client';
+import { dynamoScheduleStore } from './data/schedule-store';
 import { dynamoSettingsStore } from './data/settings-store';
 import { dynamoUserStore } from './data/user-store';
 import { type GoogleSetup, googleSetup } from './google-sign-in';
 import { defaultActivePlugins } from './plugins';
+import { memoryScheduleStore } from './schedule-store';
 import { memorySettingsStore } from './settings-store';
 import { memoryUserStore } from './users';
 
@@ -21,6 +23,7 @@ export function buildApp(env: Record<string, string | undefined> = process.env) 
     plugins: config.plugins,
     settings: data ? dynamoSettingsStore(data, defaults) : memorySettingsStore(defaults),
     users: data ? dynamoUserStore(data) : memoryUserStore(),
+    schedule: data ? dynamoScheduleStore(data) : memoryScheduleStore(),
     googleSetup: googleSetupFromEnv(env),
     auth: local ? mockAuth : cognitoAuth,
     env,

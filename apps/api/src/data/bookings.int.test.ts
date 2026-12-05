@@ -15,6 +15,7 @@ async function newSession(capacity: number, extra: { cancelled?: boolean } = {})
     .create({
       tenantId,
       classId,
+      slot: startsAt,
       startsAt,
       endsAt: '2026-12-07T08:30:00.000Z',
       coachId: 'coach',
@@ -29,6 +30,7 @@ const book = (classId: string, userId: string) =>
   bookSeat(data, {
     tenantId,
     classId,
+    slot: startsAt,
     startsAt,
     userId,
     bookingId: randomUUID(),
@@ -36,7 +38,7 @@ const book = (classId: string, userId: string) =>
   });
 
 async function seatsTaken(classId: string) {
-  const session = await data.entities.session.get({ tenantId, classId, startsAt }).go();
+  const session = await data.entities.session.get({ tenantId, classId, slot: startsAt }).go();
   const roster = await data.entities.booking.query
     .roster({ tenantId, sessionId: sessionIdOf(classId, startsAt) })
     .go({ pages: 'all' });

@@ -1,4 +1,13 @@
-import { type Clock, parseOnboarding, resolveBranding, systemClock } from '@racket-club/core';
+import { randomUUID } from 'node:crypto';
+import {
+  type Clock,
+  generateSessions,
+  parseClassEdit,
+  parseClassTemplate,
+  parseOnboarding,
+  resolveBranding,
+  systemClock,
+} from '@racket-club/core';
 import {
   resolveTheme,
   type ThemeDefinition,
@@ -9,6 +18,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
+import { newClass, type ScheduleStore } from './schedule-store';
 import type { SettingsStore } from './settings-store';
 import type { UserStore } from './users';
 
@@ -18,6 +28,7 @@ export interface AppDeps {
   plugins: AnyPlugin[];
   settings: SettingsStore;
   users: UserStore;
+  schedule: ScheduleStore;
   clock?: Clock;
   /** Only in AWS: there is no Cognito locally. */
   googleSetup?: GoogleSetup;
@@ -171,6 +182,53 @@ export function createApp(deps: AppDeps) {
       return c.json({ error: 'google-setup-failed', message: (err as Error).message }, 502);
     }
     return c.json({ configured: true, clientId: parsed.value.clientId });
+  });
+
+  // ---- Admin: schedule ------------------------------------------------------------
+  // Staff can see the schedule; only the coach changes it.
+  const coachOrStaff = requireRole('owner', 'staff');
+
+  app.get('/admin/classes', coachOrStaff, async (c) => {
+    const classes = await deps.schedule.listClasses(c.get('tenantId'));
+    classes.sort((a, b) => a.weekday - b.weekday || a.startTime.localeCompare(b.startTime));
+    return c.json(classes);
+  });
+
+  app.get('/admin/classes/:classId', coachOrStaff, async (c) => {
+    const found = await deps.schedule.getClass(c.get('tenantId'), c.req.param('classId'));
+    return found ? c.json(found) : c.json({ error: 'not found' }, 404);
+  });
+
+  app.post('/admin/classes', requireRole('owner'), async (c) => {
+    const parsed = parseClassTemplate(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    const tenantId = c.get('tenantId');
+    const branding = resolveBranding(await deps.settings.getBranding(tenantId), deps.env);
+    const cls = newClass(parsed.value, {
+      classId: randomUUID(),
+      // The owner coaches every class until the multi-coach plugin.
+      coachId: (c.get('user') as AuthUser).id,
+      currency: branding.currency,
+      timeZone: branding.timezone,
+      now: clock.now().toISOString(),
+    });
+    await deps.schedule.createClass(
+      tenantId,
+      cls,
+      generateSessions(parsed.value, branding.timezone),
+    );
+    return c.json(await deps.schedule.getClass(tenantId, cls.classId), 201);
+  });
+
+  app.patch('/admin/classes/:classId', requireRole('owner'), async (c) => {
+    const parsed = parseClassEdit(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    const updated = await deps.schedule.updateClass(
+      c.get('tenantId'),
+      c.req.param('classId'),
+      parsed.value,
+    );
+    return updated ? c.json(updated) : c.json({ error: 'not found' }, 404);
   });
 
   // ---- Admin: branding and appearance --------------------------------------------
