@@ -1,8 +1,10 @@
+import type { PluginStore, StoreWrite } from '@racket-club/plugin-sdk';
 import type { Slot } from './avatar';
 
 /**
- * XP and coins are an append-only ledger keyed by the source event id,
- * so a retried event never pays twice. Balances are derived.
+ * XP and coins are an append-only ledger: one record per entry, keyed by the source event id,
+ * so a retried event never pays twice. Each entry and its change to the student's `xp#` and
+ * `coins#` counters land in one transaction, so concurrent awards never lose each other.
  */
 export interface LedgerEntry {
   id: string; // `${sourceEventId}#${reason}` keeps awards idempotent
@@ -49,19 +51,47 @@ export function xpForLevel(level: number, factor = DEFAULT_RULES.levelFactor): n
   return factor * level * level;
 }
 
-export function balanceOf(entries: LedgerEntry[], factor = DEFAULT_RULES.levelFactor): Balance {
-  const xp = entries.reduce((s, e) => s + e.xp, 0);
-  const coins = entries.reduce((s, e) => s + e.coins, 0);
-  return { xp, coins, level: levelForXp(xp, factor) };
+export const ledgerKeys = {
+  entry: (userId: string, entryId: string) => `ledger#${userId}#${entryId}`,
+  entries: (userId: string) => `ledger#${userId}#`,
+  xp: (userId: string) => `xp#${userId}`,
+  coins: (userId: string) => `coins#${userId}`,
+  levelUp: (userId: string, level: number) => `level-up#${userId}#${level}`,
+};
+
+/** Record an entry unless one with the same id exists. Returns whether it was added. */
+export async function award(store: PluginStore, entry: LedgerEntry): Promise<boolean> {
+  const writes: StoreWrite[] = [
+    { kind: 'put', key: ledgerKeys.entry(entry.userId, entry.id), value: entry, ifNotExists: true },
+  ];
+  if (entry.xp) writes.push({ kind: 'add', key: ledgerKeys.xp(entry.userId), by: entry.xp });
+  if (entry.coins) {
+    writes.push({ kind: 'add', key: ledgerKeys.coins(entry.userId), by: entry.coins });
+  }
+  return (await store.transact(writes)).kind === 'committed';
 }
 
-/** Append an entry unless one with the same id exists. Returns the new ledger and whether it changed. */
-export function award(
-  entries: LedgerEntry[],
-  entry: LedgerEntry,
-): { entries: LedgerEntry[]; added: boolean } {
-  if (entries.some((e) => e.id === entry.id)) return { entries, added: false };
-  return { entries: [...entries, entry], added: true };
+export async function balanceOf(
+  store: PluginStore,
+  userId: string,
+  factor = DEFAULT_RULES.levelFactor,
+): Promise<Balance> {
+  const [xp, coins] = await Promise.all([
+    store.get<number>(ledgerKeys.xp(userId)),
+    store.get<number>(ledgerKeys.coins(userId)),
+  ]);
+  return { xp: xp ?? 0, coins: coins ?? 0, level: levelForXp(xp ?? 0, factor) };
+}
+
+/** A student's ledger, oldest entry id first. */
+export async function entriesOf(store: PluginStore, userId: string): Promise<LedgerEntry[]> {
+  return (await store.query<LedgerEntry>(ledgerKeys.entries(userId))).map((r) => r.value);
+}
+
+/** The shop items a student owns: one purchase entry each. */
+export async function inventoryOf(store: PluginStore, userId: string): Promise<string[]> {
+  const bought = await store.query<LedgerEntry>(ledgerKeys.entry(userId, 'purchase#'));
+  return bought.map((r) => r.key.slice(ledgerKeys.entry(userId, 'purchase#').length));
 }
 
 export interface ShopItem {
@@ -77,49 +107,47 @@ export interface ShopItem {
 }
 
 export type PurchaseResult =
-  | { ok: true; entries: LedgerEntry[]; inventory: string[] }
+  | { kind: 'bought' }
   | {
-      ok: false;
+      kind: 'rejected';
       reason: 'owned' | 'level-too-low' | 'not-enough-coins' | 'not-available' | 'sold-out';
     };
 
 /**
- * Buy an item. In AWS this is one DynamoDB transaction with a `balance >= price` condition;
- * this function holds the same rules for unit tests and the local dev server.
+ * Buy an item: the purchase entry and the coin deduction land together, and the deduction
+ * can't take coins below zero, however many purchases race.
  */
-export function purchase(
-  entries: LedgerEntry[],
-  inventory: string[],
+export async function purchase(
+  store: PluginStore,
   item: ShopItem,
   userId: string,
   now: Date,
   factor = DEFAULT_RULES.levelFactor,
-): PurchaseResult {
-  if (inventory.includes(item.id)) return { ok: false, reason: 'owned' };
-  if (item.stock !== undefined && item.stock <= 0) return { ok: false, reason: 'sold-out' };
+): Promise<PurchaseResult> {
+  if (item.stock !== undefined && item.stock <= 0) return { kind: 'rejected', reason: 'sold-out' };
   const t = now.getTime();
   if (
     (item.availableFrom && t < Date.parse(item.availableFrom)) ||
     (item.availableUntil && t > Date.parse(item.availableUntil))
   ) {
-    return { ok: false, reason: 'not-available' };
+    return { kind: 'rejected', reason: 'not-available' };
   }
-  const bal = balanceOf(entries, factor);
-  if (bal.level < item.minLevel) return { ok: false, reason: 'level-too-low' };
-  if (bal.coins < item.priceCoins) return { ok: false, reason: 'not-enough-coins' };
-  return {
-    ok: true,
-    inventory: [...inventory, item.id],
-    entries: [
-      ...entries,
-      {
-        id: `purchase#${item.id}`,
-        userId,
-        xp: 0,
-        coins: -item.priceCoins,
-        reason: `shop:${item.id}`,
-        at: now.toISOString(),
-      },
-    ],
+  // XP only grows, so a level read before the transaction can't go stale in the student's favour.
+  if ((await balanceOf(store, userId, factor)).level < item.minLevel) {
+    return { kind: 'rejected', reason: 'level-too-low' };
+  }
+  const entry: LedgerEntry = {
+    id: `purchase#${item.id}`,
+    userId,
+    xp: 0,
+    coins: -item.priceCoins,
+    reason: `shop:${item.id}`,
+    at: now.toISOString(),
   };
+  const result = await store.transact([
+    { kind: 'put', key: ledgerKeys.entry(userId, entry.id), value: entry, ifNotExists: true },
+    { kind: 'add', key: ledgerKeys.coins(userId), by: -item.priceCoins, min: 0 },
+  ]);
+  if (result.kind === 'committed') return { kind: 'bought' };
+  return { kind: 'rejected', reason: result.index === 0 ? 'owned' : 'not-enough-coins' };
 }

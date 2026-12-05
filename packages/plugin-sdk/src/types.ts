@@ -25,11 +25,33 @@ export interface Logger {
   error(msg: string, data?: Record<string, unknown>): void;
 }
 
+/**
+ * One write in `PluginStore.transact`. `put` with `ifNotExists` only writes a new key (use the
+ * source event id in the key to make a write idempotent). `add` changes a number record by
+ * `by` (a missing record counts as 0) and, with `min`, refuses to take it below `min`.
+ */
+export type StoreWrite =
+  | { kind: 'put'; key: string; value: unknown; ifNotExists?: boolean }
+  | { kind: 'add'; key: string; by: number; min?: number };
+
+/** `index` is the write whose condition failed; nothing was written. */
+export type TransactResult =
+  | { kind: 'committed' }
+  | { kind: 'rejected'; index: number; reason: 'exists' | 'below-min' };
+
 /** Key-value store scoped to the plugin's own key namespace (P#<pluginId>#...). */
 export interface PluginStore {
   get<T>(key: string): Promise<T | undefined>;
-  put<T>(key: string, value: T): Promise<void>;
+  /** With `ifNotExists`, leaves an existing record alone and returns `'exists'`. */
+  put<T>(key: string, value: T, opts?: { ifNotExists?: boolean }): Promise<'written' | 'exists'>;
   delete(key: string): Promise<void>;
+  /** Every record whose key starts with `prefix`, in key order. */
+  query<T>(prefix: string): Promise<Array<{ key: string; value: T }>>;
+  /**
+   * Writes that all land or none do, each key at most once. Use it for balances: append an
+   * entry with `ifNotExists` and `add` to the balance in one call, never read-then-write.
+   */
+  transact(writes: StoreWrite[]): Promise<TransactResult>;
 }
 
 export interface OutboundMessage {
