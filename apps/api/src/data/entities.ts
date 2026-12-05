@@ -155,8 +155,10 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         /** Seats taken. Only changed inside the booking transaction (condition booked < capacity). */
         booked: { type: 'number', required: true, default: 0 },
         cancelled: { type: 'boolean', required: true, default: false },
-        /** Added by hand rather than generated: class edits leave it alone. */
+        /** Added by hand rather than generated: class edits leave its times alone. */
         oneOff: { type: 'boolean', required: true, default: false },
+        /** Moved on its own by the coach: class-wide time changes skip it unless overridden. */
+        movedByHand: { type: 'boolean', required: true, default: false },
       },
       indexes: {
         byClass: {
@@ -183,8 +185,9 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         bookingId: { type: 'string', required: true, readOnly: true },
         classId: { type: 'string', required: true, readOnly: true },
         slot: { type: 'string', required: true, readOnly: true },
-        /** The session's start, for the student's list; follows the session if it moves. */
+        /** The session's start and venue, for the student's list; they follow the session. */
         startsAt: { type: 'string', required: true },
+        venue: { type: 'string' },
         /** Set when the coach cancels the session; the booking is kept for invoices. */
         sessionCancelled: { type: 'boolean', required: true, default: false },
         createdAt: { type: 'string', required: true, readOnly: true },

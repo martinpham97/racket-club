@@ -79,7 +79,7 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
       ];
     }
   }
-  // The coach cancelled or moved the session: each booking in it changes in the same write.
+  // The coach cancelled, moved or re-sited the session: each booking changes in the same write.
   if (record.eventName === 'MODIFY' && before && after && entity === 'booking') {
     const ids = {
       sessionId: str(after, 'sessionId'),
@@ -87,16 +87,25 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
       userId: str(after, 'userId'),
     };
     const events: CoreEvent[] = [];
+    // Several events from one record need their own ids; the first keeps the record's.
+    const id = (name: string) => (events.length ? `${base.id}/${name}` : base.id);
     if (after.sessionCancelled === true && before.sessionCancelled !== true) {
-      events.push({ ...base, name: 'session.cancelled', payload: ids });
+      events.push({ ...base, id: id('cancelled'), name: 'session.cancelled', payload: ids });
     }
     if (str(before, 'startsAt') !== str(after, 'startsAt')) {
       events.push({
         ...base,
-        // Two events from one record need their own ids.
-        id: events.length ? `${base.id}/moved` : base.id,
+        id: id('moved'),
         name: 'session.moved',
         payload: { ...ids, from: str(before, 'startsAt'), to: str(after, 'startsAt') },
+      });
+    }
+    if (str(before, 'venue') !== str(after, 'venue')) {
+      events.push({
+        ...base,
+        id: id('venue'),
+        name: 'session.venue_changed',
+        payload: { ...ids, from: str(before, 'venue'), to: str(after, 'venue') },
       });
     }
     return events;

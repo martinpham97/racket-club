@@ -74,7 +74,7 @@ describe('dynamoScheduleStore', () => {
     });
   });
 
-  it('gives sessions the new venue and capacity, but never below what is booked', async () => {
+  it('gives sessions the new capacity, but never below what is booked', async () => {
     const { tenantId, cls, sessions } = await created(); // capacity 2
     const [first, second] = sessions.map((s) => s.slot);
     if (!first || !second) throw new Error('no sessions');
@@ -84,6 +84,7 @@ describe('dynamoScheduleStore', () => {
         classId: cls.classId,
         slot: first,
         startsAt: first,
+        venue: 'Sports Hall',
         userId: u,
         bookingId: randomUUID(),
         createdAt: '2026-12-01T00:00:00.000Z',
@@ -100,9 +101,10 @@ describe('dynamoScheduleStore', () => {
     const bigger = { ...cls, capacity: 3, venue: 'Court 9' };
     expect(await store.saveClass(tenantId, bigger, [first, second])).toEqual({ kind: 'saved' });
     const saved = await store.getClass(tenantId, cls.classId);
+    // Capacity only: a new venue reaches sessions through changeSession, which tells students.
     expect(saved?.sessions.slice(0, 2).map((s) => [s.capacity, s.venue])).toEqual([
-      [3, 'Court 9'],
-      [3, 'Court 9'],
+      [3, 'Sports Hall'],
+      [3, 'Sports Hall'],
     ]);
     expect(saved?.sessions[2]?.capacity).toBe(2); // not listed, not touched
   });
@@ -117,6 +119,7 @@ describe('dynamoScheduleStore', () => {
         classId: cls.classId,
         slot: first.slot,
         startsAt: first.startsAt,
+        venue: 'Sports Hall',
         userId,
         bookingId: randomUUID(),
         createdAt: '2026-12-01T00:00:00.000Z',

@@ -90,6 +90,7 @@ describe('domain events (stream -> EventBridge -> SQS -> worker)', () => {
       classId,
       slot: startsAt,
       startsAt,
+      venue: 'Sports Hall',
       userId: 'linh',
       bookingId: randomUUID(),
       createdAt: startsAt,

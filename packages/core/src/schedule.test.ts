@@ -173,20 +173,39 @@ describe('planSchedule', () => {
   const t = valid();
   const now = new Date('2027-03-25T00:00:00.000Z'); // after the first session
   const existing = (template: ClassTemplate = t): ExistingSession[] =>
-    generateSessions(template, SYD).map((g) => ({ ...g, cancelled: false, oneOff: false }));
+    generateSessions(template, SYD).map((g) => ({
+      ...g,
+      venue: template.venue,
+      cancelled: false,
+      oneOff: false,
+      movedByHand: false,
+    }));
   const edit = (over: Record<string, unknown>) => {
     const r = parseClassEdit(over, t);
     if (r.kind !== 'valid') throw new Error(r.fields.join());
     return r.value;
   };
+  const nothing = { updates: [], adds: [], cancels: [] };
+  // The second session (29 March), moved by hand to Tuesday 7 pm.
+  const withHandMove = () =>
+    existing().map((s, i) =>
+      i === 1
+        ? {
+            ...s,
+            startsAt: '2027-03-30T08:00:00.000Z',
+            endsAt: '2027-03-30T09:30:00.000Z',
+            movedByHand: true,
+          }
+        : s,
+    );
 
   it('has nothing to do when the sessions match the template', () => {
-    expect(planSchedule(t, existing(), SYD, now)).toEqual({ moves: [], adds: [], cancels: [] });
+    expect(planSchedule(t, existing(), SYD, now)).toEqual(nothing);
   });
 
-  it('moves future sessions to a new time, keeping it local across daylight saving', () => {
+  it('moves upcoming sessions to a new time, keeping it local across daylight saving', () => {
     const plan = planSchedule(edit({ startTime: '19:30' }), existing(), SYD, now);
-    expect(plan.moves.map((m) => [m.slot, m.startsAt])).toEqual([
+    expect(plan.updates.map((u) => [u.slot, u.startsAt])).toEqual([
       ['2027-03-29T07:00:00.000Z', '2027-03-29T08:30:00.000Z'],
       ['2027-04-05T08:00:00.000Z', '2027-04-05T09:30:00.000Z'],
       ['2027-04-12T08:00:00.000Z', '2027-04-12T09:30:00.000Z'],
@@ -197,9 +216,73 @@ describe('planSchedule', () => {
 
   it('moves each session to the new weekday in its own week', () => {
     const plan = planSchedule(edit({ weekday: 3 }), existing(), SYD, now);
-    expect(plan.moves.map((m) => toLocal(new Date(m.startsAt), SYD).day)).toEqual([31, 7, 14]);
+    expect(plan.updates.map((u) => toLocal(new Date(u.startsAt), SYD).day)).toEqual([31, 7, 14]);
     // The term ends on Monday 19 April, so that week's Wednesday is outside it.
     expect(plan.cancels).toEqual(['2027-04-19T08:00:00.000Z']);
+  });
+
+  it('keeps a hand-moved session where the coach put it, unless told to override', () => {
+    const later = edit({ startTime: '19:30' });
+    const kept = planSchedule(later, withHandMove(), SYD, now);
+    expect(kept.updates.map((u) => u.slot)).not.toContain('2027-03-29T07:00:00.000Z');
+    expect(kept.updates).toHaveLength(3);
+
+    const overridden = planSchedule(later, withHandMove(), SYD, now, { overrideMoved: true });
+    expect(overridden.updates[0]).toEqual({
+      slot: '2027-03-29T07:00:00.000Z',
+      startsAt: '2027-03-29T08:30:00.000Z',
+      endsAt: '2027-03-29T10:00:00.000Z',
+      venue: t.venue,
+      movedByHand: false,
+    });
+    // Even with no other change, overriding puts it back on the class's time.
+    expect(planSchedule(t, withHandMove(), SYD, now, { overrideMoved: true }).updates).toEqual([
+      {
+        slot: '2027-03-29T07:00:00.000Z',
+        startsAt: '2027-03-29T07:00:00.000Z',
+        endsAt: '2027-03-29T08:30:00.000Z',
+        venue: t.venue,
+        movedByHand: false,
+      },
+    ]);
+  });
+
+  it('cancels a hand-moved session the term no longer covers', () => {
+    // The term now ends on Monday 29 March; the hand-moved session is on Tuesday the 30th.
+    const plan = planSchedule(
+      edit({ term: { start: '2027-03-22', end: '2027-03-29' } }),
+      withHandMove(),
+      SYD,
+      now,
+    );
+    expect(plan.cancels).toEqual([
+      '2027-03-29T07:00:00.000Z',
+      '2027-04-05T08:00:00.000Z',
+      '2027-04-12T08:00:00.000Z',
+      '2027-04-19T08:00:00.000Z',
+    ]);
+  });
+
+  it('gives every upcoming session a new venue, keeping hand-moved and one-off times', () => {
+    const sessions = withHandMove();
+    sessions.push({
+      slot: '2027-04-10T23:00:00.000Z',
+      startsAt: '2027-04-10T23:00:00.000Z',
+      endsAt: '2027-04-11T00:30:00.000Z',
+      venue: t.venue,
+      cancelled: false,
+      oneOff: true,
+      movedByHand: false,
+    });
+    const plan = planSchedule(edit({ venue: 'Court 9' }), sessions, SYD, now);
+    expect(plan.updates.map((u) => [u.startsAt, u.venue]).sort()).toEqual([
+      ['2027-03-30T08:00:00.000Z', 'Court 9'], // hand-moved: same time
+      ['2027-04-05T08:00:00.000Z', 'Court 9'],
+      ['2027-04-10T23:00:00.000Z', 'Court 9'], // one-off: same time
+      ['2027-04-12T08:00:00.000Z', 'Court 9'],
+      ['2027-04-19T08:00:00.000Z', 'Court 9'],
+    ]);
+    expect(plan.updates.every((u) => !('movedByHand' in u))).toBe(true);
   });
 
   it('adds sessions when the term grows and cancels them when it shrinks', () => {
@@ -222,17 +305,10 @@ describe('planSchedule', () => {
     expect(shorter.cancels).toEqual(['2027-04-12T08:00:00.000Z', '2027-04-19T08:00:00.000Z']);
   });
 
-  it('leaves one-offs and cancelled sessions alone, and does not re-add a cancelled date', () => {
+  it('leaves cancelled sessions alone and does not re-add their dates', () => {
     const sessions = existing().map((s, i) => (i === 2 ? { ...s, cancelled: true } : s));
-    sessions.push({
-      slot: '2027-04-10T23:00:00.000Z',
-      startsAt: '2027-04-10T23:00:00.000Z',
-      endsAt: '2027-04-11T00:30:00.000Z',
-      cancelled: false,
-      oneOff: true,
-    });
     const plan = planSchedule(edit({ startTime: '19:30' }), sessions, SYD, now);
-    expect(plan.moves.map((m) => m.slot)).toEqual([
+    expect(plan.updates.map((u) => u.slot)).toEqual([
       '2027-03-29T07:00:00.000Z',
       '2027-04-12T08:00:00.000Z',
       '2027-04-19T08:00:00.000Z',
@@ -252,25 +328,35 @@ describe('planSchedule', () => {
     expect(plan.adds).toEqual([]);
   });
 
-  it('has nothing left to do once its plan is applied', () => {
+  it.each([false, true])('has nothing left to do once its plan is applied (override %s)', (o) => {
     const next = edit({
       weekday: 3,
       startTime: '07:15',
+      venue: 'Court 9',
       term: { start: '2027-03-22', end: '2027-05-10' },
     });
-    const sessions = existing();
-    const plan = planSchedule(next, sessions, SYD, now);
+    const sessions = withHandMove();
+    const plan = planSchedule(next, sessions, SYD, now, { overrideMoved: o });
     const applied = sessions.map((s) => {
-      const m = plan.moves.find((x) => x.slot === s.slot);
+      const u = plan.updates.find((x) => x.slot === s.slot);
       return {
         ...s,
-        ...(m && { startsAt: m.startsAt, endsAt: m.endsAt }),
+        ...(u && { startsAt: u.startsAt, endsAt: u.endsAt, venue: u.venue }),
+        ...(u?.movedByHand === false && { movedByHand: false }),
         cancelled: s.cancelled || plan.cancels.includes(s.slot),
       };
     });
-    applied.push(...plan.adds.map((a) => ({ ...a, cancelled: false, oneOff: false })));
-    expect(plan.moves.length + plan.adds.length).toBeGreaterThan(0);
-    expect(planSchedule(next, applied, SYD, now)).toEqual({ moves: [], adds: [], cancels: [] });
+    applied.push(
+      ...plan.adds.map((a) => ({
+        ...a,
+        venue: next.venue,
+        cancelled: false,
+        oneOff: false,
+        movedByHand: false,
+      })),
+    );
+    expect(plan.updates.length + plan.adds.length).toBeGreaterThan(0);
+    expect(planSchedule(next, applied, SYD, now, { overrideMoved: o })).toEqual(nothing);
   });
 });
 

@@ -110,6 +110,16 @@ describe('domainEventsFrom', () => {
         },
       },
     ]);
+    const resited = { ...at, venue: 'Court 9' };
+    expect(
+      domainEventsFrom(record('MODIFY', { old: { ...at, venue: 'Hall' }, new: resited })),
+    ).toMatchObject([
+      {
+        id: 'rec-1',
+        name: 'session.venue_changed',
+        payload: { userId: 'u1', from: 'Hall', to: 'Court 9' },
+      },
+    ]);
     // Both in one change: two events, each with its own id.
     const both = domainEventsFrom(
       record('MODIFY', { old: at, new: { ...moved, sessionCancelled: true } }),

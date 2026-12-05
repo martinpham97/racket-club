@@ -49,6 +49,7 @@ async function classWithSessions(capacity = 10) {
       classId: cls.classId,
       slot: first.slot,
       startsAt: first.startsAt,
+      venue: 'Sports Hall',
       userId,
       bookingId: randomUUID(),
       createdAt: '2026-12-01T00:00:00.000Z',
@@ -116,11 +117,14 @@ describe('cancelling and moving sessions', () => {
     for (const u of ['linh', 'sam']) await s.book(u);
     const to = { startsAt: '2027-03-23T07:00:00.000Z', endsAt: '2027-03-23T08:30:00.000Z' };
 
-    const moved = await store.moveSession(s.tenantId, s.classId, s.slot, to);
+    const moved = await store.changeSession(s.tenantId, s.classId, s.slot, {
+      ...to,
+      movedByHand: true,
+    });
     expect(moved).toMatchObject({
-      kind: 'moved',
+      kind: 'changed',
       bookings: 2,
-      session: { slot: s.slot, ...to, booked: 2 },
+      session: { slot: s.slot, ...to, booked: 2, movedByHand: true },
     });
     expect((await s.roster()).map((b) => b.startsAt)).toEqual([to.startsAt, to.startsAt]);
     const events = await eventsFor(reader, s.tenantId, ['session.moved'], 2);
@@ -130,6 +134,30 @@ describe('cancelling and moving sessions', () => {
     ]);
     // Still bookable by its slot, at its new time.
     expect((await s.book('an')).kind).toBe('booked');
+  });
+
+  it('emits one session.venue_changed event per booked student', async () => {
+    const reader = streamReader(localNames.table, 'latest');
+    await reader.next();
+    const s = await classWithSessions();
+    for (const u of ['linh', 'sam']) await s.book(u);
+
+    const changed = await store.changeSession(s.tenantId, s.classId, s.slot, { venue: 'Court 9' });
+    expect(changed).toMatchObject({
+      kind: 'changed',
+      session: { venue: 'Court 9', movedByHand: false },
+    });
+    expect((await s.roster()).map((b) => b.venue)).toEqual(['Court 9', 'Court 9']);
+    const events = await eventsFor(
+      reader,
+      s.tenantId,
+      ['session.venue_changed', 'session.moved'],
+      2,
+    );
+    expect(events.map((e) => [e.name, e.payload])).toEqual([
+      ['session.venue_changed', expect.objectContaining({ from: 'Sports Hall', to: 'Court 9' })],
+      ['session.venue_changed', expect.objectContaining({ from: 'Sports Hall', to: 'Court 9' })],
+    ]);
   });
 
   it('marks a booking that lands between reading the roster and cancelling', async () => {
@@ -229,6 +257,7 @@ describe('cancelling and moving sessions', () => {
         classId: cls.classId,
         slot: first.slot,
         startsAt: first.startsAt,
+        venue: 'Sports Hall',
         userId: u,
         bookingId: randomUUID(),
         createdAt: '2026-12-01T00:00:00.000Z',
@@ -247,8 +276,42 @@ describe('cancelling and moving sessions', () => {
       { error: 'over-capacity', sessions: [{ slot: first.slot, booked: 2 }] },
     ]);
 
+    // The coach moves the second session by hand; a class-wide time change leaves it there.
+    const second = sessions[1];
+    if (!second) throw new Error('no second session');
+    const handMoved = await app.request(
+      `/api/admin/classes/${cls.classId}/sessions/${encodeURIComponent(second.slot)}`,
+      {
+        method: 'PATCH',
+        headers: coach,
+        body: JSON.stringify({ date: '2027-03-30', startTime: '19:00' }),
+      },
+    );
+    expect(await handMoved.json()).toMatchObject({ session: { movedByHand: true } });
+
     const later = await patch({ startTime: '19:30', capacity: 6 });
-    expect(await later.json()).toMatchObject({ sessions: { moved: 4, added: 0, cancelled: 0 } });
+    expect(await later.json()).toMatchObject({ sessions: { updated: 3, added: 0, cancelled: 0 } });
+    const kept = await store.getClass(tenantId, cls.classId);
+    expect(kept?.sessions.find((x) => x.slot === second.slot)).toMatchObject({
+      startsAt: '2027-03-30T08:00:00.000Z',
+      movedByHand: true,
+    });
+
+    const overridden = await patch({ startTime: '19:30', overrideMoved: true });
+    expect(await overridden.json()).toMatchObject({ sessions: { updated: 1 } });
+    const back = await store.getClass(tenantId, cls.classId);
+    expect(back?.sessions.find((x) => x.slot === second.slot)).toMatchObject({
+      startsAt: '2027-03-29T08:30:00.000Z',
+      movedByHand: false,
+    });
+
+    // A new venue reaches every upcoming session and each booked student's booking.
+    const moved = await patch({ venue: 'Court 9' });
+    expect(await moved.json()).toMatchObject({ sessions: { updated: 4 } });
+    const booked = await data.entities.booking.query
+      .roster({ tenantId, sessionId: sessionIdOf(cls.classId, first.slot) })
+      .go({ pages: 'all' });
+    expect(booked.data.map((b) => b.venue)).toEqual(['Court 9', 'Court 9']);
     const roster = await data.entities.booking.query
       .roster({ tenantId, sessionId: sessionIdOf(cls.classId, first.slot) })
       .go({ pages: 'all' });

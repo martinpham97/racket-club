@@ -235,14 +235,26 @@ export interface ExistingSession {
   slot: string;
   startsAt: string;
   endsAt: string;
+  venue: string;
   cancelled: boolean;
-  /** Added by hand, not generated from the template: a template edit leaves it alone. */
+  /** Added by hand, not generated from the template: its times are its own. */
   oneOff: boolean;
+  /** Moved on its own by the coach: a class-wide time or day change keeps its times. */
+  movedByHand: boolean;
+}
+
+export interface SessionUpdate {
+  slot: string;
+  startsAt: string;
+  endsAt: string;
+  venue: string;
+  /** Present (false) when the update puts a hand-moved session back on the class's times. */
+  movedByHand?: false;
 }
 
 export interface SchedulePlan {
-  /** Sessions to give new times (their bookings follow). */
-  moves: Array<{ slot: string; startsAt: string; endsAt: string }>;
+  /** Sessions to give new times or a new venue (their bookings follow; students are told). */
+  updates: SessionUpdate[];
   /** New regular sessions for dates the term now covers. */
   adds: GeneratedSession[];
   /** Slots of sessions the template no longer has (their students are told). */
@@ -250,39 +262,68 @@ export interface SchedulePlan {
 }
 
 /**
- * What it takes to bring a class's future sessions in line with its template. A regular
- * session stays in its week: it goes to the template's weekday and time in the week of its
- * slot, so a Monday class moved to Wednesday keeps one session a week. Past, cancelled and
- * one-off sessions are left alone. The plan depends only on the template and the sessions as
- * they are, so planning again after it is applied gives nothing to do, and running a half-done
- * plan again finishes it.
+ * What it takes to bring a class's upcoming sessions in line with its template.
+ *
+ * - A regular session stays in its week: it goes to the template's weekday and time in the
+ *   week of its slot, so a Monday class moved to Wednesday keeps one session a week.
+ * - A session the coach moved by hand keeps its times unless `overrideMoved` is set, which puts
+ *   it back on the class's times and clears the mark. It still leaves when the term no longer
+ *   covers its date.
+ * - Every upcoming session, one-offs included, takes the class's venue.
+ * - Past and cancelled sessions are left alone; one-offs keep their times.
+ *
+ * The plan depends only on the template and the sessions as they are, so planning again after
+ * it is applied gives nothing to do, and running a half-done plan again finishes it.
  */
 export function planSchedule(
   t: ClassTemplate,
   sessions: ExistingSession[],
   timeZone: string,
   now: Date,
+  opts: { overrideMoved?: boolean } = {},
 ): SchedulePlan {
   const nowMs = now.getTime();
   const inTerm = (d: LocalDate) =>
     dayNumber(d) >= dayNumber(t.term.start) && dayNumber(d) <= dayNumber(t.term.end);
+  const localDate = (iso: string) => {
+    const { year, month, day } = toLocal(new Date(iso), timeZone);
+    return { year, month, day };
+  };
   const targetDate = (slot: string) => {
-    const { weekday, ...local } = toLocal(new Date(slot), timeZone);
-    return addDays(local, t.weekday - weekday);
+    const { weekday } = toLocal(new Date(slot), timeZone);
+    return addDays(localDate(slot), t.weekday - weekday);
   };
   const timesOn = (d: LocalDate) => sessionTimes(d, t.startTime, t.durationMinutes, timeZone);
 
-  const plan: SchedulePlan = { moves: [], adds: [], cancels: [] };
+  const plan: SchedulePlan = { updates: [], adds: [], cancels: [] };
   const covered = new Set<number>();
   for (const s of sessions) {
-    if (s.oneOff) continue;
-    const date = targetDate(s.slot);
-    covered.add(dayNumber(date));
+    if (!s.oneOff) covered.add(dayNumber(targetDate(s.slot)));
     if (s.cancelled || Date.parse(s.startsAt) <= nowMs) continue;
+    const keepTimes = s.oneOff || (s.movedByHand && !opts.overrideMoved);
+    if (keepTimes) {
+      if (!s.oneOff && !inTerm(localDate(s.startsAt))) plan.cancels.push(s.slot);
+      else if (s.venue !== t.venue) {
+        plan.updates.push({ slot: s.slot, startsAt: s.startsAt, endsAt: s.endsAt, venue: t.venue });
+      }
+      continue;
+    }
+    const date = targetDate(s.slot);
     const times = timesOn(date);
-    if (!inTerm(date) || Date.parse(times.startsAt) <= nowMs) plan.cancels.push(s.slot);
-    else if (times.startsAt !== s.startsAt || times.endsAt !== s.endsAt) {
-      plan.moves.push({ slot: s.slot, ...times });
+    if (!inTerm(date) || Date.parse(times.startsAt) <= nowMs) {
+      plan.cancels.push(s.slot);
+    } else if (
+      times.startsAt !== s.startsAt ||
+      times.endsAt !== s.endsAt ||
+      s.venue !== t.venue ||
+      s.movedByHand
+    ) {
+      plan.updates.push({
+        slot: s.slot,
+        ...times,
+        venue: t.venue,
+        ...(s.movedByHand && { movedByHand: false as const }),
+      });
     }
   }
   const slots = new Set(sessions.map((s) => s.slot));

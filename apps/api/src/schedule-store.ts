@@ -38,6 +38,7 @@ export interface SessionRecord {
   booked: number;
   cancelled: boolean;
   oneOff: boolean;
+  movedByHand: boolean;
 }
 
 export interface ScheduleStore {
@@ -50,8 +51,8 @@ export interface ScheduleStore {
     classId: string,
   ): Promise<{ class: ClassRecord; sessions: SessionRecord[] } | null>;
   /**
-   * Save an edited class and give the listed sessions its venue and capacity, in one write
-   * that fails if any of them has more students booked than the new capacity.
+   * Save an edited class and give the listed sessions its capacity, in one write that fails if
+   * any of them has more students booked than the new capacity.
    */
   saveClass(tenantId: string, cls: ClassRecord, sessionSlots: string[]): Promise<SaveClassResult>;
   /**
@@ -60,15 +61,16 @@ export interface ScheduleStore {
    */
   cancelSession(tenantId: string, classId: string, slot: string): Promise<CancelSessionResult>;
   /**
-   * Give a session new times; it keeps its slot, id and bookings. Each booking follows in the
-   * same write and becomes a `session.moved` event.
+   * Change a session's times and/or venue; it keeps its slot, id and bookings. Each booking
+   * follows in the same write and becomes a `session.moved` or `session.venue_changed` event.
+   * `movedByHand` sets or clears the mark when given.
    */
-  moveSession(
+  changeSession(
     tenantId: string,
     classId: string,
     slot: string,
-    times: SessionTimes,
-  ): Promise<MoveSessionResult>;
+    changes: SessionChanges,
+  ): Promise<ChangeSessionResult>;
   /** A session of the class at `times`, with the class's venue and capacity. */
   addSession(
     tenantId: string,
@@ -83,6 +85,13 @@ export interface SessionTimes {
   endsAt: string;
 }
 
+export interface SessionChanges {
+  startsAt?: string;
+  endsAt?: string;
+  venue?: string;
+  movedByHand?: boolean;
+}
+
 export type SaveClassResult =
   | { kind: 'saved' }
   | { kind: 'rejected'; reason: 'not-found' | 'over-capacity' };
@@ -91,8 +100,8 @@ export type CancelSessionResult =
   | { kind: 'cancelled'; bookings: number }
   | { kind: 'rejected'; reason: 'not-found' | 'already-cancelled' };
 
-export type MoveSessionResult =
-  | { kind: 'moved'; session: SessionRecord; bookings: number }
+export type ChangeSessionResult =
+  | { kind: 'changed'; session: SessionRecord; bookings: number }
   | { kind: 'rejected'; reason: 'not-found' | 'cancelled' };
 
 export type AddSessionResult =
@@ -165,6 +174,7 @@ export function memoryScheduleStore(): ScheduleStore {
           booked: 0,
           cancelled: false,
           oneOff: false,
+          movedByHand: false,
         })),
       );
     },
@@ -190,7 +200,7 @@ export function memoryScheduleStore(): ScheduleStore {
         return { kind: 'rejected', reason: 'over-capacity' };
       }
       classes.set(k, structuredClone(cls));
-      for (const x of touched) Object.assign(x, { venue: cls.venue, capacity: cls.capacity });
+      for (const x of touched) x.capacity = cls.capacity;
       return { kind: 'saved' };
     },
     async cancelSession(tenantId, classId, slot) {
@@ -200,12 +210,18 @@ export function memoryScheduleStore(): ScheduleStore {
       s.cancelled = true;
       return { kind: 'cancelled', bookings: 0 };
     },
-    async moveSession(tenantId, classId, slot, times) {
+    async changeSession(tenantId, classId, slot, changes) {
       const s = sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
       if (!s) return { kind: 'rejected', reason: 'not-found' };
       if (s.cancelled) return { kind: 'rejected', reason: 'cancelled' };
-      Object.assign(s, { startsAt: times.startsAt, endsAt: times.endsAt });
-      return { kind: 'moved', session: structuredClone(s), bookings: 0 };
+      const { startsAt, endsAt, venue, movedByHand } = changes;
+      Object.assign(s, {
+        ...(startsAt && { startsAt }),
+        ...(endsAt && { endsAt }),
+        ...(venue && { venue }),
+        ...(movedByHand !== undefined && { movedByHand }),
+      });
+      return { kind: 'changed', session: structuredClone(s), bookings: 0 };
     },
     async addSession(tenantId, classId, times, opts) {
       const cls = classes.get(key(tenantId, classId));
@@ -225,6 +241,7 @@ export function memoryScheduleStore(): ScheduleStore {
         booked: 0,
         cancelled: false,
         oneOff: opts.oneOff,
+        movedByHand: false,
       };
       list.push(session);
       return { kind: 'added', session: structuredClone(session) };

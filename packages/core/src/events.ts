@@ -23,6 +23,14 @@ export interface CoreEventMap {
     from: string;
     to: string;
   };
+  /** One per booked student, when the session's venue changes. */
+  'session.venue_changed': {
+    sessionId: string;
+    bookingId: string;
+    userId: string;
+    from: string;
+    to: string;
+  };
   'invoice.created': { invoiceId: string; userId: string; totalCents: number };
   'payment.marked_paid': {
     invoiceId: string;

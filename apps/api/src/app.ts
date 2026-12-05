@@ -223,14 +223,20 @@ export function createApp(deps: AppDeps) {
     return c.json(await deps.schedule.getClass(tenantId, cls.classId), 201);
   });
 
-  // An edit saves the class, then brings its future sessions in line (planSchedule): moved
-  // and cancelled sessions tell their students. Sending the same edit again finishes one that
-  // stopped part-way.
+  // An edit saves the class, then brings its upcoming sessions in line (planSchedule); moved,
+  // re-sited and cancelled sessions tell their students. Sessions the coach moved by hand keep
+  // their times unless the edit says `overrideMoved: true`. Sending the same edit again
+  // finishes one that stopped part-way.
   app.patch('/admin/classes/:classId', requireRole('owner'), async (c) => {
     const tenantId = c.get('tenantId');
     const found = await deps.schedule.getClass(tenantId, c.req.param('classId'));
     if (!found) return c.json({ error: 'not found' }, 404);
-    const parsed = parseClassEdit(await c.req.json().catch(() => null), templateOf(found.class));
+    const { overrideMoved = false, ...edit } = ((await c.req.json().catch(() => null)) ??
+      {}) as Record<string, unknown>;
+    if (typeof overrideMoved !== 'boolean') {
+      return c.json({ error: 'invalid', fields: ['overrideMoved'] }, 400);
+    }
+    const parsed = parseClassEdit(edit, templateOf(found.class));
     if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
 
     const now = clock.now();
@@ -252,21 +258,21 @@ export function createApp(deps: AppDeps) {
         409,
       );
     }
-    const changed = upcoming.filter((s) => s.venue !== cls.venue || s.capacity !== cls.capacity);
+    const resized = upcoming.filter((s) => s.capacity !== cls.capacity);
     const saved = await deps.schedule.saveClass(
       tenantId,
       cls,
-      changed.map((s) => s.slot),
+      resized.map((s) => s.slot),
     );
     if (saved.kind === 'rejected') {
       const r = refused(saved.reason);
       return c.json(r.body, r.status);
     }
 
-    const plan = planSchedule(parsed.value, found.sessions, cls.timeZone, now);
+    const plan = planSchedule(parsed.value, found.sessions, cls.timeZone, now, { overrideMoved });
     const { classId } = cls;
-    for (const m of plan.moves) {
-      await deps.schedule.moveSession(tenantId, classId, m.slot, m);
+    for (const u of plan.updates) {
+      await deps.schedule.changeSession(tenantId, classId, u.slot, u);
     }
     for (const a of plan.adds) {
       await deps.schedule.addSession(tenantId, classId, a, { oneOff: false });
@@ -275,7 +281,7 @@ export function createApp(deps: AppDeps) {
     return c.json({
       class: cls,
       sessions: {
-        moved: plan.moves.length,
+        updated: plan.updates.length,
         added: plan.adds.length,
         cancelled: plan.cancels.length,
       },
@@ -320,8 +326,12 @@ export function createApp(deps: AppDeps) {
     const t = await timesFor(tenantId, classId, await c.req.json().catch(() => null));
     if (t.kind === 'invalid') return c.json({ error: 'invalid', fields: t.fields }, 400);
     if (t.kind === 'not-found') return c.json({ error: 'not found' }, 404);
-    const result = await deps.schedule.moveSession(tenantId, classId, c.req.param('slot'), t.times);
-    if (result.kind === 'moved') return c.json(result);
+    // Marked, so a later class-wide time change leaves it where the coach put it.
+    const result = await deps.schedule.changeSession(tenantId, classId, c.req.param('slot'), {
+      ...t.times,
+      movedByHand: true,
+    });
+    if (result.kind === 'changed') return c.json(result);
     const r = refused(result.reason);
     return c.json(r.body, r.status);
   });

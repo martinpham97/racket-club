@@ -42,6 +42,7 @@ const toSession = (i: SessionItem): SessionRecord => ({
   booked: i.booked,
   cancelled: i.cancelled,
   oneOff: i.oneOff,
+  movedByHand: i.movedByHand,
 });
 
 /** Classes (`CLASS#<id>` / `META`) and their sessions (`CLASS#<id>` / `SESSION#<slot>`). */
@@ -161,7 +162,7 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
             ...sessionSlots.map((slot) =>
               s
                 .patch({ tenantId, classId, slot })
-                .set({ venue: cls.venue, capacity: cls.capacity })
+                .set({ capacity: cls.capacity })
                 .where((a, op) => op.lte(a.booked, cls.capacity))
                 .commit(),
             ),
@@ -204,33 +205,41 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
       });
     },
 
-    moveSession(tenantId, classId, slot, times) {
-      // Only the times change: callers may pass a planned move that also carries the slot.
-      const { startsAt, endsAt } = times;
-      return retrying(`Moving session ${classId} ${slot}`, async () => {
+    changeSession(tenantId, classId, slot, changes) {
+      // Only these change: callers may pass a planned update that also carries the slot.
+      const { startsAt, endsAt, venue, movedByHand } = changes;
+      const sessionSet = {
+        ...(startsAt && { startsAt }),
+        ...(endsAt && { endsAt }),
+        ...(venue && { venue }),
+        ...(movedByHand !== undefined && { movedByHand }),
+      };
+      const bookingSet = { ...(startsAt && { startsAt }), ...(venue && { venue }) };
+      return retrying(`Changing session ${classId} ${slot}`, async () => {
         const current = await withRoster(tenantId, classId, slot);
         if (!current) return { kind: 'rejected', reason: 'not-found' } as const;
         if (current.session.cancelled) return { kind: 'rejected', reason: 'cancelled' } as const;
         const n = current.bookings.length;
+        const touchBookings = Object.keys(bookingSet).length > 0;
         const { canceled } = await data.transaction
           .write(({ session: s, booking: b }) => [
             s
               .patch({ tenantId, classId, slot })
-              .set({ startsAt, endsAt })
+              .set(sessionSet)
               .where((a, op) => `${op.eq(a.booked, n)} AND ${op.eq(a.cancelled, false)}`)
               .commit(),
-            ...current.bookings.map((bk) =>
+            ...(touchBookings ? current.bookings : []).map((bk) =>
               b
                 .patch({ tenantId, sessionId: bk.sessionId, userId: bk.userId })
-                .set({ startsAt })
+                .set(bookingSet)
                 .commit(),
             ),
           ])
           .go();
         if (canceled) return 'retry';
         return {
-          kind: 'moved',
-          session: toSession({ ...current.session, startsAt, endsAt }),
+          kind: 'changed',
+          session: toSession({ ...current.session, ...sessionSet }),
           bookings: n,
         } as const;
       });
