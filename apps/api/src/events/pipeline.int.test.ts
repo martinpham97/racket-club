@@ -12,6 +12,7 @@ import { bookSeat } from '../data/bookings';
 import { dynamoPluginStore } from '../data/plugin-store';
 import { localClients, localNames, routeEventsToQueue } from '../local-aws';
 import { createEventDeps } from './deps';
+import type { StreamRecord } from './from-stream';
 import { streamReader } from './local-loop';
 import { handleDomainEvent, processQueueMessage, publishStreamRecords } from './worker';
 
@@ -67,7 +68,9 @@ describe('domain events (stream -> EventBridge -> SQS -> worker)', () => {
     const tenantId = `test-${randomUUID()}`;
     await deps.settings.setActivePlugins(tenantId, ['gamification']);
     const queueUrl = await queueForTenant(tenantId);
-    const reader = streamReader(localNames.table, 'start');
+    // From here on, not from the start: earlier runs leave a long backlog in the emulator.
+    const reader = streamReader(localNames.table, 'latest');
+    await reader.next();
 
     const classId = `class-${randomUUID()}`;
     const startsAt = '2026-12-07T07:00:00.000Z';
@@ -94,11 +97,17 @@ describe('domain events (stream -> EventBridge -> SQS -> worker)', () => {
     expect(booked.kind).toBe('booked');
 
     // Publisher: our tenant's booking on the stream. Published twice, as when Lambda retries a batch.
-    const ours = await poll(async () => {
-      const mine = (await reader.next()).filter(
-        (r) => (r.dynamodb?.NewImage?.tenantId as { S?: string } | undefined)?.S === tenantId,
+    // The session insert and the booking can come back in different reads: wait for both.
+    const ours: StreamRecord[] = [];
+    await poll(async () => {
+      ours.push(
+        ...(await reader.next()).filter(
+          (r) => (r.dynamodb?.NewImage?.tenantId as { S?: string } | undefined)?.S === tenantId,
+        ),
       );
-      return mine.length ? mine : undefined;
+      const booking = (r: StreamRecord) =>
+        (r.dynamodb?.NewImage?.__edb_e__ as { S?: string } | undefined)?.S === 'booking';
+      return ours.some(booking) ? true : undefined;
     });
     expect(await publishStreamRecords(ours, deps)).toBe(1); // the session insert makes no event
     await publishStreamRecords(ours, deps);

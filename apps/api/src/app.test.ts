@@ -367,4 +367,59 @@ describe('schedule', () => {
     expect((await patch({ level: null }, 'missing')).status).toBe(404);
     expect((await app.request('/api/admin/classes/missing', as(owner))).status).toBe(404);
   });
+
+  it('adds, moves and cancels sessions in the class timezone, coach only', async () => {
+    const app = make();
+    const { class: cls, sessions } = (await (await create(app)).json()) as ClassView & {
+      sessions: Array<{ slot: string }>;
+    };
+    const base = `/api/admin/classes/${cls.classId}/sessions`;
+    const send = (method: string, path: string, body?: unknown, user = owner) =>
+      app.request(path, as(user, { method, body: body ? JSON.stringify(body) : undefined }));
+
+    // A one-off on Saturday 10 April 2027, 9 am Sydney (UTC+10 by then).
+    const added = await send('POST', base, { date: '2027-04-10', startTime: '09:00' });
+    expect(added.status).toBe(201);
+    expect(await added.json()).toMatchObject({
+      slot: '2027-04-09T23:00:00.000Z',
+      startsAt: '2027-04-09T23:00:00.000Z',
+      endsAt: '2027-04-10T00:30:00.000Z',
+    });
+    const again = await send('POST', base, { date: '2027-04-10', startTime: '09:00' });
+    expect([again.status, await again.json()]).toEqual([409, { error: 'slot-taken' }]);
+
+    // Move the first session a day later; it keeps its slot.
+    const first = sessions[0]?.slot ?? '';
+    const path = `${base}/${encodeURIComponent(first)}`;
+    const moved = await send('PATCH', path, { date: '2027-03-23', startTime: '18:00' });
+    expect(await moved.json()).toMatchObject({
+      kind: 'moved',
+      session: { slot: first, startsAt: '2027-03-23T07:00:00.000Z' },
+    });
+
+    expect((await send('POST', `${path}/cancel`, undefined, staff)).status).toBe(403);
+    expect(await (await send('POST', `${path}/cancel`)).json()).toEqual({
+      kind: 'cancelled',
+      bookings: 0,
+    });
+    const twice = await send('POST', `${path}/cancel`);
+    expect([twice.status, await twice.json()]).toEqual([409, { error: 'already-cancelled' }]);
+    const moveCancelled = await send('PATCH', path, { date: '2027-03-24', startTime: '18:00' });
+    expect([moveCancelled.status, await moveCancelled.json()]).toEqual([
+      409,
+      { error: 'cancelled' },
+    ]);
+
+    const bad = await send('PATCH', path, { date: 'tomorrow' });
+    expect([bad.status, await bad.json()]).toEqual([
+      400,
+      { error: 'invalid', fields: ['date', 'startTime'] },
+    ]);
+    expect((await send('POST', `${base}/nope/cancel`)).status).toBe(404);
+    const noClass = await send('POST', '/api/admin/classes/missing/sessions', {
+      date: '2027-04-10',
+      startTime: '09:00',
+    });
+    expect(noClass.status).toBe(404);
+  });
 });

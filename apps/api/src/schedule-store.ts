@@ -50,7 +50,41 @@ export interface ScheduleStore {
   ): Promise<{ class: ClassRecord; sessions: SessionRecord[] } | null>;
   /** The updated class, or null if there is none. */
   updateClass(tenantId: string, classId: string, changes: ClassEdit): Promise<ClassRecord | null>;
+  /**
+   * Cancel a session and mark every booking in it, in one write. Each marked booking becomes a
+   * `session.cancelled` event for that student.
+   */
+  cancelSession(tenantId: string, classId: string, slot: string): Promise<CancelSessionResult>;
+  /**
+   * Give a session new times; it keeps its slot, id and bookings. Each booking follows in the
+   * same write and becomes a `session.moved` event.
+   */
+  moveSession(
+    tenantId: string,
+    classId: string,
+    slot: string,
+    times: SessionTimes,
+  ): Promise<MoveSessionResult>;
+  /** A one-off session of the class at `times`, with the class's venue and capacity. */
+  addSession(tenantId: string, classId: string, times: SessionTimes): Promise<AddSessionResult>;
 }
+
+export interface SessionTimes {
+  startsAt: string;
+  endsAt: string;
+}
+
+export type CancelSessionResult =
+  | { kind: 'cancelled'; bookings: number }
+  | { kind: 'rejected'; reason: 'not-found' | 'already-cancelled' };
+
+export type MoveSessionResult =
+  | { kind: 'moved'; session: SessionRecord; bookings: number }
+  | { kind: 'rejected'; reason: 'not-found' | 'cancelled' };
+
+export type AddSessionResult =
+  | { kind: 'added'; session: SessionRecord }
+  | { kind: 'rejected'; reason: 'not-found' | 'slot-taken' };
 
 /** A new class record from a checked template. */
 export function newClass(
@@ -128,6 +162,40 @@ export function memoryScheduleStore(): ScheduleStore {
       const next = applyChanges(cls, changes);
       classes.set(key(tenantId, classId), next);
       return structuredClone(next);
+    },
+    async cancelSession(tenantId, classId, slot) {
+      const s = sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
+      if (!s) return { kind: 'rejected', reason: 'not-found' };
+      if (s.cancelled) return { kind: 'rejected', reason: 'already-cancelled' };
+      s.cancelled = true;
+      return { kind: 'cancelled', bookings: 0 };
+    },
+    async moveSession(tenantId, classId, slot, times) {
+      const s = sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
+      if (!s) return { kind: 'rejected', reason: 'not-found' };
+      if (s.cancelled) return { kind: 'rejected', reason: 'cancelled' };
+      Object.assign(s, times);
+      return { kind: 'moved', session: structuredClone(s), bookings: 0 };
+    },
+    async addSession(tenantId, classId, times) {
+      const cls = classes.get(key(tenantId, classId));
+      const list = sessions.get(key(tenantId, classId));
+      if (!cls || !list) return { kind: 'rejected', reason: 'not-found' };
+      if (list.some((x) => x.slot === times.startsAt)) {
+        return { kind: 'rejected', reason: 'slot-taken' };
+      }
+      const session: SessionRecord = {
+        sessionId: sessionIdOf(classId, times.startsAt),
+        classId,
+        slot: times.startsAt,
+        ...times,
+        venue: cls.venue,
+        capacity: cls.capacity,
+        booked: 0,
+        cancelled: false,
+      };
+      list.push(session);
+      return { kind: 'added', session: structuredClone(session) };
     },
   };
 }

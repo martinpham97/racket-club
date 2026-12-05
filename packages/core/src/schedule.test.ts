@@ -6,6 +6,8 @@ import {
   parseClassEdit,
   parseClassTemplate,
   parseLocalDate,
+  parseSessionTime,
+  sessionTimes,
 } from './schedule';
 import { toLocal } from './time';
 
@@ -102,6 +104,7 @@ describe('parseClassTemplate', () => {
     [{ durationMinutes: 10 }, ['durationMinutes']],
     [{ capacity: 0 }, ['capacity']],
     [{ capacity: 2.5 }, ['capacity']],
+    [{ capacity: 100 }, ['capacity']],
     [{ price: { cents: 25.5, per: 'session' } }, ['price.cents']],
     [{ price: { cents: 2500, per: 'month' } }, ['price.per']],
     [{ term: { start: '2027-02-30', end: '2027-04-19' } }, ['term.start']],
@@ -152,6 +155,27 @@ describe('parseClassEdit', () => {
       fields: ['price.cents'],
     });
     expect(parseClassEdit({})).toEqual({ kind: 'invalid', fields: ['name'] });
+  });
+});
+
+describe('session times', () => {
+  it('turns a local date and time into UTC start and end', () => {
+    const date = { year: 2027, month: 4, day: 5 };
+    expect(sessionTimes(date, { hour: 18, minute: 30 }, 90, SYD)).toEqual({
+      startsAt: '2027-04-05T08:30:00.000Z',
+      endsAt: '2027-04-05T10:00:00.000Z',
+    });
+  });
+
+  it('parses the move or one-off form', () => {
+    expect(parseSessionTime({ date: '2027-04-05', startTime: '07:15' })).toEqual({
+      kind: 'valid',
+      value: { date: { year: 2027, month: 4, day: 5 }, startTime: { hour: 7, minute: 15 } },
+    });
+    expect(parseSessionTime({ date: '5/4/2027' })).toEqual({
+      kind: 'invalid',
+      fields: ['date', 'startTime'],
+    });
   });
 });
 

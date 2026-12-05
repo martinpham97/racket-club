@@ -78,6 +78,48 @@ describe('domainEventsFrom', () => {
     });
   });
 
+  it('turns each booking in a cancelled session into session.cancelled', () => {
+    const at = { ...booking, startsAt: '2026-12-07T07:00:00.000Z', sessionCancelled: false };
+    const events = domainEventsFrom(
+      record('MODIFY', { old: at, new: { ...at, sessionCancelled: true } }),
+    );
+    expect(events).toEqual([
+      {
+        id: 'rec-1',
+        name: 'session.cancelled',
+        tenantId: 'default',
+        occurredAt: new Date(1_796_000_000 * 1000).toISOString(),
+        payload: { sessionId: booking.sessionId, bookingId: 'b1', userId: 'u1' },
+      },
+    ]);
+  });
+
+  it('turns each booking in a moved session into session.moved, with both times', () => {
+    const at = { ...booking, startsAt: '2026-12-07T07:00:00.000Z', sessionCancelled: false };
+    const moved = { ...at, startsAt: '2026-12-08T07:00:00.000Z' };
+    expect(domainEventsFrom(record('MODIFY', { old: at, new: moved }))).toMatchObject([
+      {
+        id: 'rec-1',
+        name: 'session.moved',
+        payload: {
+          sessionId: booking.sessionId,
+          bookingId: 'b1',
+          userId: 'u1',
+          from: '2026-12-07T07:00:00.000Z',
+          to: '2026-12-08T07:00:00.000Z',
+        },
+      },
+    ]);
+    // Both in one change: two events, each with its own id.
+    const both = domainEventsFrom(
+      record('MODIFY', { old: at, new: { ...moved, sessionCancelled: true } }),
+    );
+    expect(both.map((e) => [e.id, e.name])).toEqual([
+      ['rec-1', 'session.cancelled'],
+      ['rec-1/moved', 'session.moved'],
+    ]);
+  });
+
   it('ignores updates, plugin records, settings and idempotency claims', () => {
     expect(domainEventsFrom(record('MODIFY', { new: booking, old: booking }))).toEqual([]);
     for (const item of [
