@@ -1,8 +1,8 @@
 /**
  * Test helpers for plugin authors: `import { createTestContext } from '@racket-club/plugin-sdk/testing'`.
  */
-import { type DomainEvent, fixedClock } from '@racket-club/core';
-import type { IdempotencyStore } from './registry';
+import { type Clock, type DomainEvent, fixedClock } from '@racket-club/core';
+import { HOOK_LEASE_MS, type IdempotencyStore } from './registry';
 import type { OutboundMessage, Permission, PluginContext, PluginDefinition } from './types';
 
 export interface TestContext<S> extends PluginContext<S> {
@@ -65,16 +65,28 @@ export function makeEvent<P>(name: string, payload: P, id?: string): DomainEvent
   };
 }
 
-export function memoryIdempotencyStore(): IdempotencyStore {
-  const seen = new Set<string>();
+/** Same contract as the DynamoDB store. Advance `clock` past `HOOK_LEASE_MS` to expire a lease. */
+export function memoryIdempotencyStore(
+  clock: Clock = fixedClock('2026-12-01T00:00:00.000Z'),
+): IdempotencyStore {
+  const claims = new Map<
+    string,
+    { status: 'done' } | { status: 'in-progress'; leaseUntil: number }
+  >();
   return {
     claim: async (key) => {
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
+      const now = clock.now().getTime();
+      const held = claims.get(key);
+      if (held?.status === 'done') return 'done';
+      if (held && held.leaseUntil > now) return 'in-progress';
+      claims.set(key, { status: 'in-progress', leaseUntil: now + HOOK_LEASE_MS });
+      return 'claimed';
+    },
+    complete: async (key) => {
+      claims.set(key, { status: 'done' });
     },
     release: async (key) => {
-      seen.delete(key);
+      claims.delete(key);
     },
   };
 }

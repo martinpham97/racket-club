@@ -1,6 +1,7 @@
+import { fixedClock } from '@racket-club/core';
 import { describe, expect, it } from 'vitest';
 import { definePlugin, PluginDefinitionError, satisfiesCore } from './define';
-import { PluginRegistry } from './registry';
+import { HOOK_LEASE_MS, PluginRegistry } from './registry';
 import { createTestContext, makeEvent, memoryIdempotencyStore } from './testing';
 import type { PluginDefinition } from './types';
 
@@ -136,6 +137,40 @@ describe('PluginRegistry', () => {
 
     expect(calls).toEqual(['good', 'flaky']);
     expect(flaky).toBe(2);
+  });
+
+  it('reruns a hook whose run died mid-way once its lease expires, and only then', async () => {
+    let runs = 0;
+    let completed = 0;
+    const plugin = definePlugin({
+      id: 'slow',
+      ...base,
+      hooks: {
+        'booking.created': async () => {
+          runs += 1;
+          if (runs === 1) await new Promise(() => {}); // the Lambda dies here
+          completed += 1;
+        },
+      },
+    });
+    const reg = new PluginRegistry([plugin], '0.1.0');
+    reg.activate('slow');
+    const clock = fixedClock('2026-12-01T00:00:00.000Z');
+    const idem = memoryIdempotencyStore(clock);
+    const evt = makeEvent('booking.created', { bookingId: 'b', sessionId: 's', userId: 'u' }, 'e3');
+
+    void reg.dispatch(evt, ctxFor, idem); // never settles: the claim stays in-progress
+    await new Promise((r) => setTimeout(r, 0));
+
+    const busy = await reg.dispatch(evt, ctxFor, idem); // a duplicate delivery inside the lease
+    expect(busy).toEqual([{ kind: 'in-progress', pluginId: 'slow', eventId: 'e3' }]);
+    expect(runs).toBe(1);
+
+    clock.advance(HOOK_LEASE_MS + 1);
+    expect(await reg.dispatch(evt, ctxFor, idem)).toEqual([]); // redelivery after the lease
+    expect(await reg.dispatch(evt, ctxFor, idem)).toEqual([]); // and again: already done
+    expect(runs).toBe(2);
+    expect(completed).toBe(1);
   });
 
   it('applies filters in priority order', () => {

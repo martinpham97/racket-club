@@ -172,6 +172,8 @@ describe('domain events (stream -> EventBridge -> SQS -> worker)', () => {
       tenantId,
     };
     const [failure] = await handleDomainEvent(event, { ...pipelineDeps, plugins: [spoof] });
-    expect(String(failure?.error)).toMatch(/can only emit "spoof\.\*" events/);
+    expect(failure?.kind === 'threw' && String(failure.error)).toMatch(
+      /can only emit "spoof\.\*" events/,
+    );
   });
 });

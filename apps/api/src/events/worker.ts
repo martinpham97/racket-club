@@ -42,6 +42,14 @@ export async function handleDomainEvent(
     dynamoIdempotencyStore(deps.db, event.tenantId, deps.clock),
   );
   for (const f of failures) {
+    if (f.kind === 'in-progress') {
+      deps.log.info('plugin hook still running elsewhere; will retry', {
+        pluginId: f.pluginId,
+        eventId: f.eventId,
+        event: event.name,
+      });
+      continue;
+    }
     deps.log.error('plugin hook failed', {
       pluginId: f.pluginId,
       eventId: f.eventId,
