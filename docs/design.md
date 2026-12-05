@@ -399,25 +399,25 @@ interface PaymentProvider {
 
 Webhooks land on a dedicated `webhooks` Lambda, are verified, written to the ledger, and published as `payment.succeeded` or `payment.failed` events.
 
-**Phase 2: Stripe plugin**
+**Phase 3: Stripe plugin**
 
 - Stripe Checkout or Payment Element for cards, Apple Pay and Google Pay. The coach pastes Stripe API keys in plugin settings; keys are stored as SSM SecureString parameters.
 - Stripe also supports [PayTo](https://docs.stripe.com/payments/payto): a real-time Australian method for one-time and recurring payments, where the customer approves a mandate in their banking app. Offering PayTo through Stripe avoids the coach having to become a sponsored PayTo user with a bank.
 - Option to pass card fees to the student as a surcharge line.
 
-**Phase 3: direct PayID / PayTo (optional)**
+**Phase 4: direct PayID / PayTo (optional)**
 
 Direct PayID / PayTo is a later provider plugin, worth it only once Stripe fees matter at the coach's volume. PayTo runs across all participating Australian banks, so the coach's provider choice does not depend on which bank students use; CommBank matters only if the coach banks there.
 
 | Option                                                                              | What it offers                                                                                | Fit for a serverless, single-coach app                                                                                                                                                                                 |
 | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Stripe PayTo (Phase 2)                                                              | PayTo as one more method in Stripe Checkout, one-off and recurring                            | Best first step: no extra contract, same webhooks                                                                                                                                                                      |
+| Stripe PayTo (Phase 3)                                                              | PayTo as one more method in Stripe Checkout, one-off and recurring                            | Best first step: no extra contract, same webhooks                                                                                                                                                                      |
 | [CommBank PayTo API](https://developer.api.commbank.com.au/apis/payto/introduction) | Create and manage PayTo agreements and payments directly with the bank                        | Poor fit: needs an mTLS certificate from DigiCert ([quick start](https://docs.commbank.com.au/apis/payto/quick-start)) and whitelisted source IPs, so Lambda needs a NAT gateway with a fixed IP, a fixed monthly cost |
 | [Azupay](https://azupay.com.au/payid-and-payto)                                     | PayID (single-use PayID per invoice, or one per student) and PayTo, fixed fee per transaction | Good fit: a unique PayID per invoice gives automatic reconciliation                                                                                                                                                    |
 | [Monoova](https://www.monoova.com/npp)                                              | PayTo and PayID via API, claims the majority of PayTo agreements in Australia                 | Good fit; compare pricing with Azupay                                                                                                                                                                                  |
 | [Zepto](https://g2.com/products/zepto-2022-04-07/pricing)                           | PayTo, PayID, direct debit via one API                                                        | Pricing is bespoke (monthly fee plus per transaction); aimed at larger businesses                                                                                                                                      |
 
-Recommendation: Stripe PayTo in Phase 2; in Phase 3 get quotes from Azupay and Monoova and build the winner as a `PaymentProvider` plugin. Go direct to CommBank only for a hosted multi-coach version, where one fixed-IP setup is shared by many coaches.
+Recommendation: Stripe PayTo in Phase 3; in Phase 4 get quotes from Azupay and Monoova and build the winner as a `PaymentProvider` plugin. Go direct to CommBank only for a hosted multi-coach version, where one fixed-IP setup is shared by many coaches.
 
 ## PWA and notifications
 
@@ -606,7 +606,7 @@ Phase 1 is the one to protect: it is the smallest version a coach can run classe
 - [ ] Decided: core stays single-coach per deployment; a multi-coach plugin adds clubs with several coaches later (see Future plugins).
 - [ ] Decided: both term enrolment and pay-per-session at launch.
 - [ ] Decided: AI-generated placeholder sprites for the base set (chicken, cat and dog, 10 to 15 starter accessories, 5 animations) for now; real art can replace them later.
-- [ ] Researched: Stripe PayTo first, then quotes from Azupay and Monoova (see Payments, Phase 3).
+- [ ] Researched: Stripe PayTo first, then quotes from Azupay and Monoova (see Payments, Phases 3 and 4).
 - [ ] Decided: students under 18 sign in themselves; guardian contact details and consent are captured at onboarding.
 - [ ] Decided: MIT licence. Project name: Racket Club. Each coach sets their own app name, logo and colours at deploy time and in the setup wizard, so their students see the coach's brand, not "Racket Club".
 - [ ] Decided: no hosted SaaS for now. The app stays free, open source and self-hosted; core keeps the cheap tenant prefix on keys so a hosted edition stays possible.
