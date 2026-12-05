@@ -16,6 +16,8 @@ interface SessionCard {
   cancelled: boolean;
   open: boolean;
   bookedByMe: boolean;
+  /** The student's place on the waitlist (1 is next), or null. */
+  waitlistPlace: number | null;
 }
 
 const ERRORS: Record<string, string> = {
@@ -25,6 +27,8 @@ const ERRORS: Record<string, string> = {
   cancelled: 'sessions.errors.cancelled',
   'nothing-to-book': 'sessions.errors.nothingToBook',
   'awaiting-approval': 'sessions.errors.awaitingApproval',
+  'not-full': 'sessions.errors.notFull',
+  'already-waiting': 'sessions.errors.alreadyWaiting',
 };
 
 /** Upcoming sessions to book one at a time, and each class's whole term at once. */
@@ -71,11 +75,19 @@ export function Sessions({ awaitingApproval }: { awaitingApproval: boolean }) {
 
   const book = (s: SessionCard) =>
     run(async () => {
-      await api('/bookings', {
-        method: 'POST',
-        body: JSON.stringify({ classId: s.classId, slot: s.slot }),
-      });
+      await api('/bookings', { method: 'POST', body: where(s) });
       return t('sessions.bookedMessage');
+    });
+  const where = (s: SessionCard) => JSON.stringify({ classId: s.classId, slot: s.slot });
+  const joinWaitlist = (s: SessionCard) =>
+    run(async () => {
+      await api('/waitlist', { method: 'POST', body: where(s) });
+      return t('sessions.waitlistJoined');
+    });
+  const leaveWaitlist = (s: SessionCard) =>
+    run(async () => {
+      await api(`/waitlist/${s.classId}/${encodeURIComponent(s.slot)}`, { method: 'DELETE' });
+      return t('sessions.waitlistLeft');
     });
   const bookTerm = (classId: string) =>
     run(async () => {
@@ -119,8 +131,32 @@ export function Sessions({ awaitingApproval }: { awaitingApproval: boolean }) {
                   <span className="rc-badge">{t('sessions.cancelledBadge')}</span>
                 ) : !s.open ? (
                   <span className="rc-badge">{t('sessions.closed')}</span>
+                ) : s.waitlistPlace !== null ? (
+                  <>
+                    <span className="rc-muted">
+                      {t('sessions.waitlistPosition', { position: s.waitlistPlace })}
+                    </span>
+                    <button
+                      type="button"
+                      className="rc-button rc-button-secondary"
+                      disabled={busy}
+                      onClick={() => void leaveWaitlist(s)}
+                    >
+                      {t('sessions.leaveWaitlist')}
+                    </button>
+                  </>
                 ) : s.spotsLeft === 0 ? (
-                  <span className="rc-badge">{t('sessions.spotsLeft', { count: 0 })}</span>
+                  <>
+                    <span className="rc-badge">{t('sessions.spotsLeft', { count: 0 })}</span>
+                    <button
+                      type="button"
+                      className="rc-button rc-button-secondary"
+                      disabled={busy || awaitingApproval}
+                      onClick={() => void joinWaitlist(s)}
+                    >
+                      {t('sessions.joinWaitlist')}
+                    </button>
+                  </>
                 ) : (
                   <>
                     <span className="rc-muted">
