@@ -16,14 +16,26 @@ interface Booking {
   cancellable: boolean;
 }
 
+/** A session the student is waiting for. */
+interface WaitlistEntry {
+  classId: string;
+  slot: string;
+  place: number;
+  startsAt: string;
+  venue: string;
+  timeZone: string;
+  className: { en: string; vi: string | null };
+}
+
 interface MyBookingsView {
   upcoming: Booking[];
   past: Booking[];
+  waitlist: WaitlistEntry[];
   cancelCutoffHours: number;
 }
 
 export function MyBookings() {
-  const { t } = useLang();
+  const { t, lang, locale } = useLang();
   const [view, setView] = useState<MyBookingsView | 'failed' | null>(null);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
@@ -48,6 +60,17 @@ export function MyBookings() {
     await load();
   }
 
+  async function leave(w: WaitlistEntry) {
+    setMessage(null);
+    try {
+      await api(`/waitlist/${w.classId}/${encodeURIComponent(w.slot)}`, { method: 'DELETE' });
+      setMessage({ text: t('sessions.waitlistLeft'), error: false });
+    } catch {
+      setMessage({ text: t('bookings.cancelFailed'), error: true });
+    }
+    await load();
+  }
+
   if (view === null) return <p className="rc-card">{t('sessions.loading')}</p>;
   if (view === 'failed') return <p className="rc-card rc-error">{t('sessions.loadFailed')}</p>;
 
@@ -59,7 +82,7 @@ export function MyBookings() {
           {message.text}
         </p>
       )}
-      {view.upcoming.length === 0 && view.past.length === 0 && (
+      {view.upcoming.length === 0 && view.past.length === 0 && view.waitlist.length === 0 && (
         <p>
           {t('bookings.empty')} <Link to="/sessions">{t('bookings.findSessions')}</Link>
         </p>
@@ -75,6 +98,32 @@ export function MyBookings() {
                 cutoffHours={view.cancelCutoffHours}
                 onCancel={() => void cancel(b)}
               />
+            ))}
+          </ul>
+        </>
+      )}
+      {view.waitlist.length > 0 && (
+        <>
+          <h3>{t('bookings.waitlist')}</h3>
+          <ul className="rc-list">
+            {view.waitlist.map((w) => (
+              <li key={`${w.classId}_${w.slot}`} data-testid="waitlist-entry">
+                <span>{formatWhen(w.startsAt, w.timeZone, locale)}</span>
+                <strong>{className({ name: w.className }, lang)}</strong>
+                <span className="rc-muted">{w.venue}</span>
+                <span className="rc-row">
+                  <span className="rc-muted">
+                    {t('sessions.waitlistPosition', { position: w.place })}
+                  </span>
+                  <button
+                    type="button"
+                    className="rc-button rc-button-secondary"
+                    onClick={() => void leave(w)}
+                  >
+                    {t('sessions.leaveWaitlist')}
+                  </button>
+                </span>
+              </li>
             ))}
           </ul>
         </>
