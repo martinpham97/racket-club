@@ -183,6 +183,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         slot: { type: 'string', required: true, readOnly: true },
         /** The session's start, for the student's list; follows the session if it moves. */
         startsAt: { type: 'string', required: true },
+        /** Set when the coach cancels the session; the booking is kept for invoices. */
+        sessionCancelled: { type: 'boolean', required: true, default: false },
         createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {

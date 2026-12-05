@@ -5,7 +5,9 @@ import {
   parseClassEdit,
   parseClassTemplate,
   parseOnboarding,
+  parseSessionTime,
   resolveBranding,
+  sessionTimes,
   systemClock,
 } from '@racket-club/core';
 import {
@@ -229,6 +231,61 @@ export function createApp(deps: AppDeps) {
       parsed.value,
     );
     return updated ? c.json(updated) : c.json({ error: 'not found' }, 404);
+  });
+
+  /** A rejected session change: 404 when there is nothing to change, else 409 with why. */
+  const refused = (reason: string) =>
+    reason === 'not-found'
+      ? ({ body: { error: 'not found' }, status: 404 } as const)
+      : ({ body: { error: reason }, status: 409 } as const);
+
+  /** New session times from the coach's local date and time, in the class's timezone. */
+  const timesFor = async (tenantId: string, classId: string, input: unknown) => {
+    const parsed = parseSessionTime(input);
+    if (parsed.kind === 'invalid') return parsed;
+    const found = await deps.schedule.getClass(tenantId, classId);
+    if (!found) return { kind: 'not-found' } as const;
+    const { date, startTime } = parsed.value;
+    const cls = found.class;
+    return {
+      kind: 'valid',
+      times: sessionTimes(date, startTime, cls.durationMinutes, cls.timeZone),
+    } as const;
+  };
+
+  app.post('/admin/classes/:classId/sessions', requireRole('owner'), async (c) => {
+    const tenantId = c.get('tenantId');
+    const classId = c.req.param('classId');
+    const t = await timesFor(tenantId, classId, await c.req.json().catch(() => null));
+    if (t.kind === 'invalid') return c.json({ error: 'invalid', fields: t.fields }, 400);
+    if (t.kind === 'not-found') return c.json({ error: 'not found' }, 404);
+    const result = await deps.schedule.addSession(tenantId, classId, t.times);
+    if (result.kind === 'added') return c.json(result.session, 201);
+    const r = refused(result.reason);
+    return c.json(r.body, r.status);
+  });
+
+  app.patch('/admin/classes/:classId/sessions/:slot', requireRole('owner'), async (c) => {
+    const tenantId = c.get('tenantId');
+    const classId = c.req.param('classId');
+    const t = await timesFor(tenantId, classId, await c.req.json().catch(() => null));
+    if (t.kind === 'invalid') return c.json({ error: 'invalid', fields: t.fields }, 400);
+    if (t.kind === 'not-found') return c.json({ error: 'not found' }, 404);
+    const result = await deps.schedule.moveSession(tenantId, classId, c.req.param('slot'), t.times);
+    if (result.kind === 'moved') return c.json(result);
+    const r = refused(result.reason);
+    return c.json(r.body, r.status);
+  });
+
+  app.post('/admin/classes/:classId/sessions/:slot/cancel', requireRole('owner'), async (c) => {
+    const result = await deps.schedule.cancelSession(
+      c.get('tenantId'),
+      c.req.param('classId'),
+      c.req.param('slot'),
+    );
+    if (result.kind === 'cancelled') return c.json(result);
+    const r = refused(result.reason);
+    return c.json(r.body, r.status);
   });
 
   // ---- Admin: branding and appearance --------------------------------------------

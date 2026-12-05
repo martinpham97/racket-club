@@ -13,7 +13,16 @@ export interface CoreEventMap {
   };
   'booking.waitlisted': { sessionId: string; userId: string; position: number };
   'session.attended': { sessionId: string; userId: string };
-  'session.cancelled': { sessionId: string; affectedUserIds: string[] };
+  /** One per booked student, so each can be told. */
+  'session.cancelled': { sessionId: string; bookingId: string; userId: string };
+  /** One per booked student; times are UTC ISO strings. */
+  'session.moved': {
+    sessionId: string;
+    bookingId: string;
+    userId: string;
+    from: string;
+    to: string;
+  };
   'invoice.created': { invoiceId: string; userId: string; totalCents: number };
   'payment.marked_paid': {
     invoiceId: string;

@@ -79,6 +79,28 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
       ];
     }
   }
+  // The coach cancelled or moved the session: each booking in it changes in the same write.
+  if (record.eventName === 'MODIFY' && before && after && entity === 'booking') {
+    const ids = {
+      sessionId: str(after, 'sessionId'),
+      bookingId: str(after, 'bookingId'),
+      userId: str(after, 'userId'),
+    };
+    const events: CoreEvent[] = [];
+    if (after.sessionCancelled === true && before.sessionCancelled !== true) {
+      events.push({ ...base, name: 'session.cancelled', payload: ids });
+    }
+    if (str(before, 'startsAt') !== str(after, 'startsAt')) {
+      events.push({
+        ...base,
+        // Two events from one record need their own ids.
+        id: events.length ? `${base.id}/moved` : base.id,
+        name: 'session.moved',
+        payload: { ...ids, from: str(before, 'startsAt'), to: str(after, 'startsAt') },
+      });
+    }
+    return events;
+  }
   if (record.eventName === 'REMOVE' && before && entity === 'booking') {
     return [
       {

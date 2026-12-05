@@ -29,6 +29,11 @@ export type ClassTemplateResult =
 
 /** A term may run at most a year, so a class and all its sessions fit one transaction. */
 export const MAX_TERM_DAYS = 366;
+/**
+ * Cancelling or moving a session changes it and every booking in one transaction (DynamoDB
+ * takes 100 items), so a session holds at most 99 students. A badminton session never nears it.
+ */
+export const MAX_CAPACITY = 99;
 
 const text = (v: unknown, max: number) =>
   typeof v === 'string' && v.trim().length > 0 && v.trim().length <= max ? v.trim() : null;
@@ -104,7 +109,7 @@ export function parseClassTemplate(input: unknown): ClassTemplateResult {
     weekday: f.need('weekday', int(i.weekday, 0, 6)),
     startTime: f.need('startTime', time(i.startTime)),
     durationMinutes: f.need('durationMinutes', int(i.durationMinutes, 15, 480)),
-    capacity: f.need('capacity', int(i.capacity, 1, 200)),
+    capacity: f.need('capacity', int(i.capacity, 1, MAX_CAPACITY)),
     price: priceField(i.price, f),
     term: {
       start: f.need('term.start', parseLocalDate(term.start)),
@@ -174,12 +179,41 @@ export function generateSessions(
   timeZone: string,
 ): GeneratedSession[] {
   return classDates(t).map((date) => {
-    const start = fromLocal({ ...date, ...t.startTime }, timeZone);
-    const startsAt = start.toISOString();
-    return {
-      slot: startsAt,
-      startsAt,
-      endsAt: new Date(start.getTime() + t.durationMinutes * 60_000).toISOString(),
-    };
+    const times = sessionTimes(date, t.startTime, t.durationMinutes, timeZone);
+    return { slot: times.startsAt, ...times };
   });
+}
+
+/** A session's UTC start and end from a wall-clock date and time in `timeZone`. */
+export function sessionTimes(
+  date: LocalDate,
+  startTime: { hour: number; minute: number },
+  durationMinutes: number,
+  timeZone: string,
+): { startsAt: string; endsAt: string } {
+  const start = fromLocal({ ...date, ...startTime }, timeZone);
+  return {
+    startsAt: start.toISOString(),
+    endsAt: new Date(start.getTime() + durationMinutes * 60_000).toISOString(),
+  };
+}
+
+export interface SessionTimeInput {
+  date: LocalDate;
+  startTime: { hour: number; minute: number };
+}
+
+export type SessionTimeResult =
+  | { kind: 'valid'; value: SessionTimeInput }
+  | { kind: 'invalid'; fields: string[] };
+
+/** The date and time the coach picks when moving a session or adding a one-off. */
+export function parseSessionTime(input: unknown): SessionTimeResult {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const f = new Fields();
+  const value = {
+    date: f.need('date', parseLocalDate(i.date)),
+    startTime: f.need('startTime', time(i.startTime)),
+  };
+  return f.failed.length ? { kind: 'invalid', fields: f.failed } : { kind: 'valid', value };
 }

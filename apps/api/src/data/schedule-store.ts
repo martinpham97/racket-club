@@ -5,7 +5,12 @@ import {
   type ScheduleStore,
   type SessionRecord,
 } from '../schedule-store';
-import type { DataService } from './entities';
+import { type DataService, sessionIdOf } from './entities';
+
+/** Bookings can land between our read and write; each retry reads the roster again. */
+const MAX_ATTEMPTS = 8;
+const backoff = (attempt: number) =>
+  new Promise((r) => setTimeout(r, Math.random() * 10 * 2 ** attempt));
 
 type ClassItem = NonNullable<
   Awaited<ReturnType<ReturnType<DataService['entities']['class']['get']>['go']>>['data']
@@ -45,7 +50,32 @@ const toSession = (i: SessionItem): SessionRecord => ({
 
 /** Classes (`CLASS#<id>` / `META`) and their sessions (`CLASS#<id>` / `SESSION#<slot>`). */
 export function dynamoScheduleStore(data: DataService): ScheduleStore {
-  const { class: klass, session } = data.entities;
+  const { class: klass, session, booking } = data.entities;
+
+  /**
+   * The session and its bookings, read consistently. The session's `booked` count and its
+   * roster change together (bookSeat), so a write guarded by `booked = roster.length` fails if
+   * anyone booked or cancelled since this read.
+   */
+  async function withRoster(tenantId: string, classId: string, slot: string) {
+    const found = await session.get({ tenantId, classId, slot }).go({ consistent: true });
+    if (!found.data) return null;
+    const roster = await booking.query
+      .roster({ tenantId, sessionId: sessionIdOf(classId, slot) })
+      .go({ pages: 'all', consistent: true });
+    return { session: found.data, bookings: roster.data };
+  }
+
+  /** Run a guarded write until it lands, or give up after MAX_ATTEMPTS. */
+  async function retrying<T>(what: string, attempt: () => Promise<T | 'retry'>): Promise<T> {
+    for (let n = 1; ; n++) {
+      const result = await attempt();
+      if (result !== 'retry') return result;
+      if (n >= MAX_ATTEMPTS) throw new Error(`${what}: still changing after ${n} attempts`);
+      await backoff(n);
+    }
+  }
+
   return {
     async createClass(tenantId, cls, generated) {
       const { canceled, data: results } = await data.transaction
@@ -124,6 +154,91 @@ export function dynamoScheduleStore(data: DataService): ScheduleStore {
       if (remove.length) update = update.remove(remove);
       await update.go();
       return next;
+    },
+
+    cancelSession(tenantId, classId, slot) {
+      return retrying(`Cancelling session ${classId} ${slot}`, async () => {
+        const current = await withRoster(tenantId, classId, slot);
+        if (!current) return { kind: 'rejected', reason: 'not-found' } as const;
+        if (current.session.cancelled) {
+          return { kind: 'rejected', reason: 'already-cancelled' } as const;
+        }
+        const n = current.bookings.length;
+        const { canceled } = await data.transaction
+          .write(({ session: s, booking: b }) => [
+            s
+              .patch({ tenantId, classId, slot })
+              .set({ cancelled: true })
+              .where((a, op) => `${op.eq(a.booked, n)} AND ${op.eq(a.cancelled, false)}`)
+              .commit(),
+            ...current.bookings.map((bk) =>
+              b
+                .patch({ tenantId, sessionId: bk.sessionId, userId: bk.userId })
+                .set({ sessionCancelled: true })
+                .commit(),
+            ),
+          ])
+          .go();
+        return canceled ? 'retry' : ({ kind: 'cancelled', bookings: n } as const);
+      });
+    },
+
+    moveSession(tenantId, classId, slot, times) {
+      return retrying(`Moving session ${classId} ${slot}`, async () => {
+        const current = await withRoster(tenantId, classId, slot);
+        if (!current) return { kind: 'rejected', reason: 'not-found' } as const;
+        if (current.session.cancelled) return { kind: 'rejected', reason: 'cancelled' } as const;
+        const n = current.bookings.length;
+        const { canceled } = await data.transaction
+          .write(({ session: s, booking: b }) => [
+            s
+              .patch({ tenantId, classId, slot })
+              .set(times)
+              .where((a, op) => `${op.eq(a.booked, n)} AND ${op.eq(a.cancelled, false)}`)
+              .commit(),
+            ...current.bookings.map((bk) =>
+              b
+                .patch({ tenantId, sessionId: bk.sessionId, userId: bk.userId })
+                .set({ startsAt: times.startsAt })
+                .commit(),
+            ),
+          ])
+          .go();
+        if (canceled) return 'retry';
+        return {
+          kind: 'moved',
+          session: toSession({ ...current.session, ...times }),
+          bookings: n,
+        } as const;
+      });
+    },
+
+    async addSession(tenantId, classId, times) {
+      const found = await klass.get({ tenantId, classId }).go();
+      if (!found.data) return { kind: 'rejected', reason: 'not-found' };
+      const cls = found.data;
+      try {
+        const created = await session
+          .create({
+            tenantId,
+            classId,
+            slot: times.startsAt,
+            ...times,
+            coachId: cls.coachId,
+            venue: cls.venue,
+            capacity: cls.capacity,
+          })
+          .go();
+        return { kind: 'added', session: toSession(created.data) };
+      } catch (err) {
+        // `create` refuses an existing key: a session already has this slot.
+        if (
+          (err as { cause?: { name?: string } }).cause?.name === 'ConditionalCheckFailedException'
+        ) {
+          return { kind: 'rejected', reason: 'slot-taken' };
+        }
+        throw err;
+      }
     },
   };
 }
