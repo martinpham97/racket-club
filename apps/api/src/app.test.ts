@@ -666,7 +666,7 @@ describe('booking', () => {
       const leave = `/waitlist/${t.classId}/${encodeURIComponent(first)}`;
       expect((await t.send(an, 'DELETE', leave)).status).toBe(200);
       expect((await t.send(an, 'DELETE', leave)).status).toBe(404);
-      expect(await t.cancel(linh, first).then((r) => r.json())).toMatchObject({ promoted: null });
+      expect(await (await t.cancel(linh, first)).json()).toMatchObject({ promoted: null });
       expect((await t.sessions(an))[0]).toMatchObject({
         spotsLeft: 1,
         waiting: 0,
