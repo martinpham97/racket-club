@@ -7,6 +7,7 @@ export interface BookSeatInput {
   /** The session's slot (its identity) and current start. */
   slot: string;
   startsAt: string;
+  venue: string;
   userId: string;
   bookingId: string;
   createdAt: string;
@@ -48,6 +49,7 @@ export async function bookSeat(data: DataService, input: BookSeatInput): Promise
             classId,
             slot,
             startsAt,
+            venue: input.venue,
             createdAt: input.createdAt,
           })
           .commit(),

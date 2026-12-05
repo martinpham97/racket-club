@@ -151,6 +151,7 @@ export async function seedDemoData(data: DataService, clock: Clock, tenantId = '
     classId: string;
     slot: string;
     startsAt: string;
+    venue: string;
     capacity: number;
     week: number;
   }> = [];
@@ -163,7 +164,14 @@ export async function seedDemoData(data: DataService, clock: Clock, tenantId = '
       generated,
     );
     generated.forEach((g, week) => {
-      sessions.push({ classId, slot: g.slot, startsAt: g.startsAt, capacity: t.capacity, week });
+      sessions.push({
+        classId,
+        slot: g.slot,
+        startsAt: g.startsAt,
+        venue: t.venue,
+        capacity: t.capacity,
+        week,
+      });
     });
   }
 
@@ -181,6 +189,7 @@ export async function seedDemoData(data: DataService, clock: Clock, tenantId = '
         classId: s.classId,
         slot: s.slot,
         startsAt: s.startsAt,
+        venue: s.venue,
         userId,
         bookingId: randomUUID(),
         createdAt: now,

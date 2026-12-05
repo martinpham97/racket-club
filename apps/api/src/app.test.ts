@@ -288,7 +288,7 @@ describe('schedule', () => {
   };
   type ClassView = {
     class: { classId: string; coachId: string; price: unknown; timeZone: string };
-    sessions: Array<{ startsAt: string; capacity: number; booked: number }>;
+    sessions: Array<{ startsAt: string; capacity: number; booked: number; cancelled: boolean }>;
   };
   const create = (app: ReturnType<typeof make>, user = owner, body: unknown = classForm) =>
     app.request('/api/admin/classes', as(user, { method: 'POST', body: JSON.stringify(body) }));
@@ -344,7 +344,7 @@ describe('schedule', () => {
     expect((await edit(owner)).status).toBe(200);
   });
 
-  it('edits the name, level and price, and refuses the rest for now', async () => {
+  it('edits a class and brings its sessions in line', async () => {
     const app = make();
     const { class: cls } = (await (await create(app)).json()) as ClassView;
     const patch = (body: unknown, id = cls.classId) =>
@@ -352,18 +352,55 @@ describe('schedule', () => {
         `/api/admin/classes/${id}`,
         as(owner, { method: 'PATCH', body: JSON.stringify(body) }),
       );
+    const sessions = async () =>
+      (
+        (await (
+          await app.request(`/api/admin/classes/${cls.classId}`, as(owner))
+        ).json()) as ClassView & { sessions: Array<{ startsAt: string; cancelled: boolean }> }
+      ).sessions;
 
-    const res = await patch({ name: { en: 'Starters' }, price: { cents: 9000, per: 'term' } });
-    expect(await res.json()).toMatchObject({
-      name: { en: 'Starters', vi: null },
-      level: 'beginner',
-      price: { cents: 9000, currency: 'AUD', per: 'term' },
+    const named = await patch({ name: { en: 'Starters' }, price: { cents: 9000, per: 'term' } });
+    expect(await named.json()).toMatchObject({
+      class: {
+        name: { en: 'Starters', vi: null },
+        level: 'beginner',
+        price: { cents: 9000, currency: 'AUD', per: 'term' },
+      },
+      sessions: { updated: 0, added: 0, cancelled: 0 },
     });
-    const bad = await patch({ capacity: 4 });
-    expect([bad.status, await bad.json()]).toEqual([
-      400,
-      { error: 'invalid', fields: ['capacity'] },
+
+    // 7:30 pm instead of 6 pm, every session (the clock is in December 2026).
+    const later = await patch({ startTime: '19:30' });
+    expect(((await later.json()) as { sessions: unknown }).sessions).toEqual({
+      updated: 4,
+      added: 0,
+      cancelled: 0,
+    });
+    expect((await sessions()).map((s) => s.startsAt)).toEqual([
+      '2027-03-22T08:30:00.000Z',
+      '2027-03-29T08:30:00.000Z',
+      '2027-04-05T09:30:00.000Z',
+      '2027-04-12T09:30:00.000Z',
     ]);
+
+    const longer = await patch({ term: { start: '2027-03-22', end: '2027-04-26' } });
+    expect(((await longer.json()) as { sessions: unknown }).sessions).toEqual({
+      updated: 0,
+      added: 2,
+      cancelled: 0,
+    });
+    const shorter = await patch({ term: { start: '2027-03-22', end: '2027-04-05' } });
+    expect(((await shorter.json()) as { sessions: unknown }).sessions).toEqual({
+      updated: 0,
+      added: 0,
+      cancelled: 3,
+    });
+    expect((await sessions()).filter((s) => !s.cancelled)).toHaveLength(3);
+
+    const notBool = await patch({ startTime: '19:00', overrideMoved: 'yes' });
+    expect(await notBool.json()).toEqual({ error: 'invalid', fields: ['overrideMoved'] });
+    const bad = await patch({ colour: 'red' });
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'invalid', fields: ['colour'] }]);
     expect((await patch({ level: null }, 'missing')).status).toBe(404);
     expect((await app.request('/api/admin/classes/missing', as(owner))).status).toBe(404);
   });
@@ -393,8 +430,8 @@ describe('schedule', () => {
     const path = `${base}/${encodeURIComponent(first)}`;
     const moved = await send('PATCH', path, { date: '2027-03-23', startTime: '18:00' });
     expect(await moved.json()).toMatchObject({
-      kind: 'moved',
-      session: { slot: first, startsAt: '2027-03-23T07:00:00.000Z' },
+      kind: 'changed',
+      session: { slot: first, startsAt: '2027-03-23T07:00:00.000Z', movedByHand: true },
     });
 
     expect((await send('POST', `${path}/cancel`, undefined, staff)).status).toBe(403);

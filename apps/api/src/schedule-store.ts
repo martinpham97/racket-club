@@ -1,9 +1,9 @@
 import {
-  type ClassEdit,
   type ClassTemplate,
   formatLocalDate,
   type GeneratedSession,
   type PricePer,
+  parseLocalDate,
   type SkillLevel,
 } from '@racket-club/core';
 import { sessionIdOf } from './data/entities';
@@ -37,6 +37,8 @@ export interface SessionRecord {
   capacity: number;
   booked: number;
   cancelled: boolean;
+  oneOff: boolean;
+  movedByHand: boolean;
 }
 
 export interface ScheduleStore {
@@ -48,25 +50,34 @@ export interface ScheduleStore {
     tenantId: string,
     classId: string,
   ): Promise<{ class: ClassRecord; sessions: SessionRecord[] } | null>;
-  /** The updated class, or null if there is none. */
-  updateClass(tenantId: string, classId: string, changes: ClassEdit): Promise<ClassRecord | null>;
+  /**
+   * Save an edited class and give the listed sessions its capacity, in one write that fails if
+   * any of them has more students booked than the new capacity.
+   */
+  saveClass(tenantId: string, cls: ClassRecord, sessionSlots: string[]): Promise<SaveClassResult>;
   /**
    * Cancel a session and mark every booking in it, in one write. Each marked booking becomes a
    * `session.cancelled` event for that student.
    */
   cancelSession(tenantId: string, classId: string, slot: string): Promise<CancelSessionResult>;
   /**
-   * Give a session new times; it keeps its slot, id and bookings. Each booking follows in the
-   * same write and becomes a `session.moved` event.
+   * Change a session's times and/or venue; it keeps its slot, id and bookings. Each booking
+   * follows in the same write and becomes a `session.moved` or `session.venue_changed` event.
+   * `movedByHand` sets or clears the mark when given.
    */
-  moveSession(
+  changeSession(
     tenantId: string,
     classId: string,
     slot: string,
+    changes: SessionChanges,
+  ): Promise<ChangeSessionResult>;
+  /** A session of the class at `times`, with the class's venue and capacity. */
+  addSession(
+    tenantId: string,
+    classId: string,
     times: SessionTimes,
-  ): Promise<MoveSessionResult>;
-  /** A one-off session of the class at `times`, with the class's venue and capacity. */
-  addSession(tenantId: string, classId: string, times: SessionTimes): Promise<AddSessionResult>;
+    opts: { oneOff: boolean },
+  ): Promise<AddSessionResult>;
 }
 
 export interface SessionTimes {
@@ -74,12 +85,23 @@ export interface SessionTimes {
   endsAt: string;
 }
 
+export interface SessionChanges {
+  startsAt?: string;
+  endsAt?: string;
+  venue?: string;
+  movedByHand?: boolean;
+}
+
+export type SaveClassResult =
+  | { kind: 'saved' }
+  | { kind: 'rejected'; reason: 'not-found' | 'over-capacity' };
+
 export type CancelSessionResult =
   | { kind: 'cancelled'; bookings: number }
   | { kind: 'rejected'; reason: 'not-found' | 'already-cancelled' };
 
-export type MoveSessionResult =
-  | { kind: 'moved'; session: SessionRecord; bookings: number }
+export type ChangeSessionResult =
+  | { kind: 'changed'; session: SessionRecord; bookings: number }
   | { kind: 'rejected'; reason: 'not-found' | 'cancelled' };
 
 export type AddSessionResult =
@@ -110,12 +132,24 @@ export function newClass(
   };
 }
 
-export function applyChanges(cls: ClassRecord, changes: ClassEdit): ClassRecord {
+/** The template a class record holds, to edit and plan against. */
+export function templateOf(cls: ClassRecord): ClassTemplate {
+  const [hour, minute] = cls.startTime.split(':').map(Number);
+  const date = (d: string) => {
+    const parsed = parseLocalDate(d);
+    if (!parsed) throw new Error(`Class ${cls.classId} has a bad term date "${d}"`);
+    return parsed;
+  };
   return {
-    ...cls,
-    ...(changes.name && { name: changes.name }),
-    ...(changes.level !== undefined && { level: changes.level }),
-    ...(changes.price && { price: { ...cls.price, ...changes.price } }),
+    name: cls.name,
+    level: cls.level,
+    venue: cls.venue,
+    weekday: cls.weekday,
+    startTime: { hour: hour ?? 0, minute: minute ?? 0 },
+    durationMinutes: cls.durationMinutes,
+    capacity: cls.capacity,
+    price: { cents: cls.price.cents, per: cls.price.per },
+    term: { start: date(cls.term.start), end: date(cls.term.end) },
   };
 }
 
@@ -139,6 +173,8 @@ export function memoryScheduleStore(): ScheduleStore {
           capacity: cls.capacity,
           booked: 0,
           cancelled: false,
+          oneOff: false,
+          movedByHand: false,
         })),
       );
     },
@@ -156,12 +192,16 @@ export function memoryScheduleStore(): ScheduleStore {
         sessions: structuredClone(list).sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
       };
     },
-    async updateClass(tenantId, classId, changes) {
-      const cls = classes.get(key(tenantId, classId));
-      if (!cls) return null;
-      const next = applyChanges(cls, changes);
-      classes.set(key(tenantId, classId), next);
-      return structuredClone(next);
+    async saveClass(tenantId, cls, sessionSlots) {
+      const k = key(tenantId, cls.classId);
+      if (!classes.has(k)) return { kind: 'rejected', reason: 'not-found' };
+      const touched = (sessions.get(k) ?? []).filter((x) => sessionSlots.includes(x.slot));
+      if (touched.some((x) => x.booked > cls.capacity)) {
+        return { kind: 'rejected', reason: 'over-capacity' };
+      }
+      classes.set(k, structuredClone(cls));
+      for (const x of touched) x.capacity = cls.capacity;
+      return { kind: 'saved' };
     },
     async cancelSession(tenantId, classId, slot) {
       const s = sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
@@ -170,14 +210,20 @@ export function memoryScheduleStore(): ScheduleStore {
       s.cancelled = true;
       return { kind: 'cancelled', bookings: 0 };
     },
-    async moveSession(tenantId, classId, slot, times) {
+    async changeSession(tenantId, classId, slot, changes) {
       const s = sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
       if (!s) return { kind: 'rejected', reason: 'not-found' };
       if (s.cancelled) return { kind: 'rejected', reason: 'cancelled' };
-      Object.assign(s, times);
-      return { kind: 'moved', session: structuredClone(s), bookings: 0 };
+      const { startsAt, endsAt, venue, movedByHand } = changes;
+      Object.assign(s, {
+        ...(startsAt && { startsAt }),
+        ...(endsAt && { endsAt }),
+        ...(venue && { venue }),
+        ...(movedByHand !== undefined && { movedByHand }),
+      });
+      return { kind: 'changed', session: structuredClone(s), bookings: 0 };
     },
-    async addSession(tenantId, classId, times) {
+    async addSession(tenantId, classId, times, opts) {
       const cls = classes.get(key(tenantId, classId));
       const list = sessions.get(key(tenantId, classId));
       if (!cls || !list) return { kind: 'rejected', reason: 'not-found' };
@@ -188,11 +234,14 @@ export function memoryScheduleStore(): ScheduleStore {
         sessionId: sessionIdOf(classId, times.startsAt),
         classId,
         slot: times.startsAt,
-        ...times,
+        startsAt: times.startsAt,
+        endsAt: times.endsAt,
         venue: cls.venue,
         capacity: cls.capacity,
         booked: 0,
         cancelled: false,
+        oneOff: opts.oneOff,
+        movedByHand: false,
       };
       list.push(session);
       return { kind: 'added', session: structuredClone(session) };

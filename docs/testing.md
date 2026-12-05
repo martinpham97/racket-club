@@ -38,13 +38,18 @@ AWS APIs over HTTPS on `127.0.0.1:9297`. It backs `pnpm dev` and `pnpm test:int`
   with `PutEvents` (the test plays the publisher Lambda from task 0.4), and an EventBridge rule
   delivers it to SQS.
 - `apps/api/src/data/schedule-store.int.test.ts` (task 1.5): a class and its sessions are written
-  in one transaction (nothing when the class exists), read back in start order, edited, and
-  booked by slot up to capacity.
+  in one transaction (nothing when the class exists), read back in start order, saved after an
+  edit (capacity reaches the listed sessions, never below what is booked), and booked
+  by slot up to capacity.
 - `apps/api/src/data/session-changes.int.test.ts` (task 1.5): cancelling a session with three
   bookings puts three `session.cancelled` events on the stream, one per student; a move carries
-  the bookings with it (`session.moved` per student) and keeps the slot and seat count; a booking
+  the bookings with it (`session.moved` per student) and keeps the slot and seat count; a new
+  venue reaches each booking (`session.venue_changed` per student); a booking
   slipped in between the cancel's read and its write (by SDK middleware) is still marked, which
-  fails without the `booked = <roster size>` guard; a one-off can't reuse a slot.
+  fails without the `booked = <roster size>` guard; a one-off can't reuse a slot. Through the
+  API: editing a class's time moves its booked students with it but leaves a session the coach
+  moved by hand (until `overrideMoved`), a new venue reaches every booking, and a capacity below
+  what a session has booked is refused with that session listed.
 - `apps/api/src/data/bookings.int.test.ts`: 20 parallel bookings for the last seat give exactly
   one booking; 20 parallel bookings for an empty 5-seat session give exactly five; a double tap
   books once; cancelled and missing sessions take no seat. Removing the `booked < capacity`

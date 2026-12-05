@@ -63,20 +63,50 @@ describe('dynamoScheduleStore', () => {
     expect((await store.getClass(tenantId, cls.classId))?.sessions).toHaveLength(4);
   });
 
-  it('edits name, level and price, removing what was cleared', async () => {
+  it('saves an edited class, clearing what was removed', async () => {
     const { tenantId, cls } = await created();
-    const updated = await store.updateClass(tenantId, cls.classId, {
-      name: { en: 'Starters', vi: null },
-      level: null,
-      price: { cents: 9000, per: 'term' },
+    const edited = { ...cls, name: { en: 'Starters', vi: null }, level: null, startTime: '19:30' };
+    expect(await store.saveClass(tenantId, edited, [])).toEqual({ kind: 'saved' });
+    expect((await store.getClass(tenantId, cls.classId))?.class).toEqual(edited);
+    expect(await store.saveClass(tenantId, { ...edited, classId: 'missing' }, [])).toEqual({
+      kind: 'rejected',
+      reason: 'not-found',
     });
-    expect(updated).toMatchObject({
-      name: { en: 'Starters', vi: null },
-      level: null,
-      price: { cents: 9000, currency: 'AUD', per: 'term' },
+  });
+
+  it('gives sessions the new capacity, but never below what is booked', async () => {
+    const { tenantId, cls, sessions } = await created(); // capacity 2
+    const [first, second] = sessions.map((s) => s.slot);
+    if (!first || !second) throw new Error('no sessions');
+    for (const u of ['a', 'b']) {
+      await bookSeat(data, {
+        tenantId,
+        classId: cls.classId,
+        slot: first,
+        startsAt: first,
+        venue: 'Sports Hall',
+        userId: u,
+        bookingId: randomUUID(),
+        createdAt: '2026-12-01T00:00:00.000Z',
+      });
+    }
+    const smaller = { ...cls, capacity: 1, venue: 'Court 9' };
+    expect(await store.saveClass(tenantId, smaller, [first, second])).toEqual({
+      kind: 'rejected',
+      reason: 'over-capacity',
     });
-    expect((await store.getClass(tenantId, cls.classId))?.class).toEqual(updated);
-    expect(await store.updateClass(tenantId, 'missing', { level: null })).toBeNull();
+    const after = await store.getClass(tenantId, cls.classId);
+    expect([after?.class.capacity, after?.sessions[1]?.capacity]).toEqual([2, 2]); // nothing changed
+
+    const bigger = { ...cls, capacity: 3, venue: 'Court 9' };
+    expect(await store.saveClass(tenantId, bigger, [first, second])).toEqual({ kind: 'saved' });
+    const saved = await store.getClass(tenantId, cls.classId);
+    // Capacity only: a new venue reaches sessions through changeSession, which tells students.
+    expect(saved?.sessions.slice(0, 2).map((s) => [s.capacity, s.venue])).toEqual([
+      [3, 'Sports Hall'],
+      [3, 'Sports Hall'],
+    ]);
+    expect(saved?.sessions[2]?.capacity).toBe(2); // not listed, not touched
   });
 
   it('books generated sessions by slot, up to their capacity', async () => {
@@ -89,6 +119,7 @@ describe('dynamoScheduleStore', () => {
         classId: cls.classId,
         slot: first.slot,
         startsAt: first.startsAt,
+        venue: 'Sports Hall',
         userId,
         bookingId: randomUUID(),
         createdAt: '2026-12-01T00:00:00.000Z',

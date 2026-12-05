@@ -72,6 +72,7 @@ export async function runBookingRace(
       classId,
       slot: startsAt,
       startsAt,
+      venue: 'Race court',
       userId,
       bookingId: randomUUID(),
       createdAt,
