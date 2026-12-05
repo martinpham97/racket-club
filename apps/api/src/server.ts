@@ -3,6 +3,7 @@ import { SSMClient } from '@aws-sdk/client-ssm';
 import config from '../../../racket-club.config';
 import { createApp } from './app';
 import { cognitoAuth, mockAuth } from './auth';
+import { dynamoBookingStore } from './data/booking-store';
 import { createDb } from './data/client';
 import { dynamoScheduleStore } from './data/schedule-store';
 import { dynamoSettingsStore } from './data/settings-store';
@@ -23,7 +24,9 @@ export function buildApp(env: Record<string, string | undefined> = process.env) 
     plugins: config.plugins,
     settings: data ? dynamoSettingsStore(data, defaults) : memorySettingsStore(defaults),
     users: data ? dynamoUserStore(data) : memoryUserStore(),
-    schedule: data ? dynamoScheduleStore(data) : memoryScheduleStore(),
+    ...(data
+      ? { schedule: dynamoScheduleStore(data), bookings: dynamoBookingStore(data) }
+      : sharedMemory(memoryScheduleStore())),
     googleSetup: googleSetupFromEnv(env),
     auth: local ? mockAuth : cognitoAuth,
     env,
@@ -55,3 +58,6 @@ export function googleSetupFromEnv(
     appClientId: USER_POOL_CLIENT_ID,
   });
 }
+
+/** Without a table, one in-memory store holds sessions and their bookings for both roles. */
+const sharedMemory = <S>(store: S) => ({ schedule: store, bookings: store });

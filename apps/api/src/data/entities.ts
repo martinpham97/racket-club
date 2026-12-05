@@ -34,6 +34,7 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
       attributes: {
         tenantId,
         branding: { type: 'any' },
+        bookingRules: { type: 'any' },
         activePlugins: { type: 'list', items: { type: 'string' } },
       },
       indexes: {
@@ -75,6 +76,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
           },
         },
         onboardedAt: { type: 'string' },
+        /** When the coach approved them (only asked of students who joined with approval on). */
+        approvedAt: { type: 'string' },
         createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {

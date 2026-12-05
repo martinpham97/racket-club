@@ -112,7 +112,7 @@ describe('parseClassTemplate', () => {
     [{ price: { cents: 2500, per: 'month' } }, ['price.per']],
     [{ term: { start: '2027-02-30', end: '2027-04-19' } }, ['term.start']],
     [{ term: { start: '2027-04-19', end: '2027-03-22' } }, ['term.end']],
-    [{ term: { start: '2027-01-01', end: '2028-01-02' } }, ['term.end']],
+    [{ term: { start: '2027-01-04', end: '2027-07-05' } }, ['term.end']], // 26 weeks and a day
     // A Tuesday-to-Sunday term has no Monday.
     [{ term: { start: '2027-03-23', end: '2027-03-28' } }, ['weekday']],
   ])('rejects %j', (over, fields) => {

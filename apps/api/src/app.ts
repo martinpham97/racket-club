@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import {
+  applyBookingRules,
+  awaitsApproval,
+  type BookingRules,
   type Clock,
+  checkBooking,
+  checkCancel,
   generateSessions,
+  parseBookingRules,
   parseClassEdit,
   parseClassTemplate,
   parseOnboarding,
@@ -9,6 +15,7 @@ import {
   planSchedule,
   resolveBranding,
   sessionTimes,
+  spotsLeft,
   systemClock,
 } from '@racket-club/core';
 import {
@@ -19,6 +26,8 @@ import {
 } from '@racket-club/plugin-sdk';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
+import type { BookingStore } from './booking-store';
+import { MAX_SEATS } from './data/bookings';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
 import { newClass, type ScheduleStore, templateOf } from './schedule-store';
@@ -32,6 +41,7 @@ export interface AppDeps {
   settings: SettingsStore;
   users: UserStore;
   schedule: ScheduleStore;
+  bookings: BookingStore;
   clock?: Clock;
   /** Only in AWS: there is no Cognito locally. */
   googleSetup?: GoogleSetup;
@@ -94,6 +104,7 @@ export function createApp(deps: AppDeps) {
 
   const clock = deps.clock ?? systemClock;
   const signedIn = requireRole('owner', 'staff', 'student');
+  const coachOrStaff = requireRole('owner', 'staff');
   // Signed in means a token (or mock user); the record is created on first sight, which covers
   // the coach, whose account is made at deploy time without the sign-up trigger.
   const profileOf = async (c: { get(k: 'user'): AuthUser | null; get(k: 'tenantId'): string }) => {
@@ -105,17 +116,24 @@ export function createApp(deps: AppDeps) {
     );
     return { u, profile };
   };
-  const meView = (u: AuthUser, profile: Awaited<ReturnType<UserStore['ensure']>>) => ({
+  const meView = (
+    u: AuthUser,
+    profile: Awaited<ReturnType<UserStore['ensure']>>,
+    rules: BookingRules,
+  ) => ({
     ...profile,
     // Roles come from the token (Cognito groups), never from what is stored.
     roles: u.roles,
     // The first-sign-in form is for students; the coach and staff skip it.
     needsOnboarding: u.roles.includes('student') && profile.onboarding === null,
+    awaitingApproval: u.roles.includes('student') && awaitsApproval(profile, rules),
   });
+  const rulesFor = (c: { get(k: 'tenantId'): string }) =>
+    deps.settings.getBookingRules(c.get('tenantId'));
 
   app.get('/me', signedIn, async (c) => {
     const { u, profile } = await profileOf(c);
-    return c.json(meView(u, profile));
+    return c.json(meView(u, profile, await rulesFor(c)));
   });
 
   app.put('/me/onboarding', signedIn, async (c) => {
@@ -128,7 +146,182 @@ export function createApp(deps: AppDeps) {
       parsed.value,
       clock.now().toISOString(),
     );
-    return c.json(meView(u, saved));
+    return c.json(meView(u, saved, await rulesFor(c)));
+  });
+
+  // ---- Students: sessions and bookings ---------------------------------------------
+  // Every signed-in user books for themselves only: the user id always comes from the token.
+
+  /** How far ahead students can see sessions. */
+  const SESSION_DAYS = 56;
+
+  app.get('/sessions', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const now = clock.now();
+    const to = new Date(now.getTime() + SESSION_DAYS * 86_400_000);
+    const [sessions, classes, mine, rules] = await Promise.all([
+      deps.bookings.sessionsBetween(tenantId, now.toISOString(), to.toISOString()),
+      deps.schedule.listClasses(tenantId),
+      deps.bookings.bookingsOf(tenantId, (c.get('user') as AuthUser).id),
+      rulesFor(c),
+    ]);
+    const byId = new Map(classes.map((k) => [k.classId, k]));
+    const booked = new Set(mine.map((b) => b.sessionId));
+    return c.json(
+      sessions.flatMap((s) => {
+        const cls = byId.get(s.classId);
+        if (!cls) return [];
+        return [
+          {
+            classId: s.classId,
+            slot: s.slot,
+            startsAt: s.startsAt,
+            endsAt: s.endsAt,
+            venue: s.venue,
+            timeZone: cls.timeZone,
+            className: cls.name,
+            level: cls.level,
+            price: cls.price,
+            spotsLeft: spotsLeft(s),
+            cancelled: s.cancelled,
+            open: checkBooking(s, now, rules).kind === 'open',
+            bookedByMe: booked.has(s.sessionId),
+          },
+        ];
+      }),
+    );
+  });
+
+  /** Why a student can't book right now, if they can't: approval comes before anything else. */
+  const mayBook = async (c: Parameters<typeof profileOf>[0]) => {
+    const { profile } = await profileOf(c);
+    const rules = await rulesFor(c);
+    return awaitsApproval(profile, rules) ? null : rules;
+  };
+
+  app.post('/bookings', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    if (typeof body.classId !== 'string' || typeof body.slot !== 'string') {
+      return c.json({ error: 'invalid', fields: ['classId', 'slot'] }, 400);
+    }
+    const rules = await mayBook(c);
+    if (!rules) return c.json({ error: 'awaiting-approval' }, 409);
+    const found = await deps.schedule.getClass(tenantId, body.classId);
+    const session = found?.sessions.find((s) => s.slot === body.slot);
+    if (!session) return c.json({ error: 'not found' }, 404);
+    const check = checkBooking(session, clock.now(), rules);
+    if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
+
+    const result = await deps.bookings.book(
+      tenantId,
+      (c.get('user') as AuthUser).id,
+      [{ ...session, bookingId: randomUUID() }],
+      clock.now().toISOString(),
+    );
+    if (result.kind === 'booked') return c.json(result, 201);
+    return c.json({ error: result.reason }, 409);
+  });
+
+  // A whole term: every session of the class still open to booking that the student doesn't
+  // already have, all or none.
+  app.post('/bookings/term', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    if (typeof body.classId !== 'string') {
+      return c.json({ error: 'invalid', fields: ['classId'] }, 400);
+    }
+    const rules = await mayBook(c);
+    if (!rules) return c.json({ error: 'awaiting-approval' }, 409);
+    const found = await deps.schedule.getClass(tenantId, body.classId);
+    if (!found) return c.json({ error: 'not found' }, 404);
+    const userId = (c.get('user') as AuthUser).id;
+    const mine = new Set(
+      (await deps.bookings.bookingsOf(tenantId, userId)).map((b) => b.sessionId),
+    );
+    const now = clock.now();
+    const seats = found.sessions
+      .filter((s) => checkBooking(s, now, rules).kind === 'open' && !mine.has(s.sessionId))
+      .map((s) => ({ ...s, bookingId: randomUUID() }));
+    if (seats.length === 0) return c.json({ error: 'nothing-to-book' }, 409);
+    if (seats.length > MAX_SEATS) return c.json({ error: 'too-many-sessions' }, 409);
+
+    const result = await deps.bookings.book(tenantId, userId, seats, now.toISOString());
+    if (result.kind === 'booked') return c.json(result, 201);
+    return c.json({ error: result.reason, slot: result.slot }, 409);
+  });
+
+  app.delete('/bookings/:classId/:slot', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const classId = c.req.param('classId');
+    const slot = c.req.param('slot');
+    const found = await deps.schedule.getClass(tenantId, classId);
+    const session = found?.sessions.find((s) => s.slot === slot);
+    if (!session) return c.json({ error: 'not found' }, 404);
+    // Refused with a reason, not an error: the app explains the coach's cut-off.
+    const check = checkCancel(session, clock.now(), await rulesFor(c));
+    if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
+    const result = await deps.bookings.cancel(
+      tenantId,
+      (c.get('user') as AuthUser).id,
+      classId,
+      slot,
+    );
+    if (result.kind === 'cancelled') return c.json(result);
+    return c.json({ error: result.reason }, result.reason === 'not-booked' ? 404 : 409);
+  });
+
+  app.get('/me/bookings', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const [mine, classes, rules] = await Promise.all([
+      deps.bookings.bookingsOf(tenantId, (c.get('user') as AuthUser).id),
+      deps.schedule.listClasses(tenantId),
+      rulesFor(c),
+    ]);
+    const byId = new Map(classes.map((k) => [k.classId, k]));
+    const now = clock.now();
+    const view = mine.map((b) => ({
+      ...b,
+      className: byId.get(b.classId)?.name ?? { en: '', vi: null },
+      timeZone: byId.get(b.classId)?.timeZone ?? 'UTC',
+      cancellable: !b.sessionCancelled && checkCancel(b, now, rules).kind === 'allowed',
+    }));
+    const past = (b: { startsAt: string }) => Date.parse(b.startsAt) <= now.getTime();
+    return c.json({
+      upcoming: view.filter((b) => !past(b)),
+      past: view.filter(past).reverse(),
+      cancelCutoffHours: rules.cancelCutoffHours,
+    });
+  });
+
+  // ---- Admin: booking rules and approving students ---------------------------------
+
+  app.get('/admin/settings/booking', requireRole('owner'), async (c) => {
+    const rules = await rulesFor(c);
+    return c.json({
+      cancelCutoffHours: rules.cancelCutoffHours,
+      bookingClosesMinutesBefore: rules.bookingClosesMinutesBefore,
+      approveNewStudents: rules.approveStudentsSince !== null,
+    });
+  });
+
+  app.put('/admin/settings/booking', requireRole('owner'), async (c) => {
+    const parsed = parseBookingRules(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    const next = applyBookingRules(await rulesFor(c), parsed.value, clock.now());
+    await deps.settings.saveBookingRules(c.get('tenantId'), next);
+    return c.json(parsed.value);
+  });
+
+  app.post('/admin/students/:userId/approve', coachOrStaff, async (c) => {
+    const approved = await deps.users.approve(
+      c.get('tenantId'),
+      c.req.param('userId'),
+      clock.now().toISOString(),
+    );
+    return approved
+      ? c.json({ userId: approved.userId, approvedAt: approved.approvedAt })
+      : c.json({ error: 'not found' }, 404);
   });
 
   // ---- Admin: plugins -------------------------------------------------------------
@@ -189,7 +382,6 @@ export function createApp(deps: AppDeps) {
 
   // ---- Admin: schedule ------------------------------------------------------------
   // Staff can see the schedule; only the coach changes it.
-  const coachOrStaff = requireRole('owner', 'staff');
 
   app.get('/admin/classes', coachOrStaff, async (c) => {
     const classes = await deps.schedule.listClasses(c.get('tenantId'));

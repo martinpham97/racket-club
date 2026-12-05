@@ -123,7 +123,7 @@ export default {
     },
     errors: {
       field: 'Please check this',
-      termEnd: 'Must be on or after the start, and a term can be at most a year',
+      termEnd: 'Must be on or after the start, and a term can be at most 26 weeks',
       weekdayNotInTerm: "This day doesn't fall inside the term",
       overCapacity: 'Some sessions already have more students booked than that: {sessions}',
       slotTaken: 'There is already a session of this class at that time',

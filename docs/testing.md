@@ -50,6 +50,11 @@ AWS APIs over HTTPS on `127.0.0.1:9297`. It backs `pnpm dev` and `pnpm test:int`
   API: editing a class's time moves its booked students with it but leaves a session the coach
   moved by hand (until `overrideMoved`), a new venue reaches every booking, and a capacity below
   what a session has booked is refused with that session listed.
+- `apps/api/src/data/booking-store.int.test.ts` (task 1.6): a whole-term booking with one full
+  session books nothing and changes no counts; a seat the student already holds refuses the
+  whole booking; three cancel taps at once give the seat back once; a booking in a session the
+  coach cancelled can't be cancelled by the student and stays listed; sessions of every class in
+  a time range; approving a student keeps the first date; booking rules round-trip.
 - `apps/api/src/data/bookings.int.test.ts`: 20 parallel bookings for the last seat give exactly
   one booking; 20 parallel bookings for an empty 5-seat session give exactly five; a double tap
   books once; cancelled and missing sessions take no seat. Removing the `booked < capacity`

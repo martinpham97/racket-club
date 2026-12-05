@@ -32,6 +32,8 @@ function toProfile(row: Row): UserProfile {
           completedAt: row.onboardedAt as string,
         }
       : null,
+    createdAt: row.createdAt,
+    approvedAt: row.approvedAt ?? null,
   };
 }
 
@@ -78,6 +80,15 @@ export function dynamoUserStore(data: DataService): UserStore {
       const row = await get(tenantId, userId);
       if (!row) throw new Error(`No user ${userId}`);
       return toProfile(row);
+    },
+
+    async approve(tenantId, userId, now) {
+      const row = await get(tenantId, userId);
+      if (!row) return null;
+      if (row.approvedAt) return toProfile(row);
+      // `patch` only updates an existing user; approving twice keeps the first date.
+      await users.patch({ tenantId, userId }).set({ approvedAt: now }).go();
+      return toProfile({ ...row, approvedAt: now });
     },
   };
 }

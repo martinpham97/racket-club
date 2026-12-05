@@ -1,4 +1,4 @@
-import type { Branding } from '@racket-club/core';
+import { type BookingRules, type Branding, defaultBookingRules } from '@racket-club/core';
 import type { SettingsStore } from '../settings-store';
 import type { DataService } from './entities';
 
@@ -26,6 +26,13 @@ export function dynamoSettingsStore(
     },
     async setActivePlugins(tenantId, ids) {
       await settings.upsert({ tenantId }).set({ activePlugins: ids }).go();
+    },
+    async getBookingRules(tenantId) {
+      const saved = (await read(tenantId))?.bookingRules as Partial<BookingRules> | undefined;
+      return { ...defaultBookingRules, ...saved };
+    },
+    async saveBookingRules(tenantId, rules) {
+      await settings.upsert({ tenantId }).set({ bookingRules: rules }).go();
     },
   };
 }
