@@ -28,6 +28,8 @@ export interface Me {
   roles: Array<'owner' | 'staff' | 'student'>;
   locale: 'en' | 'vi';
   needsOnboarding: boolean;
+  /** Joined after the coach turned on approval, and not approved yet: can't book. */
+  awaitingApproval: boolean;
 }
 
 export async function loadConfig(): Promise<AppConfig> {

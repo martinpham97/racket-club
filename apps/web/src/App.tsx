@@ -9,6 +9,8 @@ import { GoogleSetup } from './GoogleSetup';
 import { setLocale } from './i18n';
 import { MockSignIn } from './MockSignIn';
 import { Onboarding } from './Onboarding';
+import { MyBookings } from './student/MyBookings';
+import { Sessions } from './student/Sessions';
 
 /**
  * The shell: branding, theme layout, language switch, sign-in (mock locally, Cognito in AWS),
@@ -106,6 +108,8 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
 
         {me && !me.needsOnboarding && (
           <Routes>
+            <Route path="/sessions" element={<Sessions awaitingApproval={me.awaitingApproval} />} />
+            <Route path="/bookings" element={<MyBookings />} />
             <Route path="/admin/schedule" element={admin(<ScheduleList canEdit={isOwner} />)} />
             <Route path="/admin/schedule/new" element={admin(<NewClass />, true)} />
             <Route
@@ -142,8 +146,9 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
       </main>
 
       <nav className="rc-nav" aria-label={t('nav.main')}>
-        <a href="/">{t('nav.home')}</a>
-        <a href="/sessions">{t('nav.sessions')}</a>
+        <Link to="/">{t('nav.home')}</Link>
+        <Link to="/sessions">{t('nav.sessions')}</Link>
+        <Link to="/bookings">{t('nav.bookings')}</Link>
         <a href="/inbox">{t('nav.inbox')}</a>
         <a href="/profile">{t('nav.profile')}</a>
         {isStaff && <Link to="/admin/schedule">{t('nav.admin')}</Link>}

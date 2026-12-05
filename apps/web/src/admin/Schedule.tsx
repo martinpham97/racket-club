@@ -1,26 +1,11 @@
 import { formatMoney, formatMoneyInput, parseMoneyInput } from '@racket-club/core';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, api } from '../api';
-import {
-  type ClassView,
-  className,
-  formatDate,
-  formatWhen,
-  localInputs,
-  type SessionView,
-  weekdayName,
-} from './schedule-api';
+import { className, formatDate, formatWhen, localInputs, useLang, weekdayName } from '../format';
+import type { ClassView, SessionView } from './schedule-api';
 
 const LEVELS = ['beginner', 'improver', 'intermediate', 'advanced'] as const;
-
-/** The language the reader chose, and the Intl locale for dates and money in it. */
-function useLang() {
-  const { t, i18n } = useTranslation();
-  const lang: 'en' | 'vi' = i18n.language === 'vi' ? 'vi' : 'en';
-  return { t, lang, locale: lang === 'vi' ? 'vi-VN' : 'en-AU' };
-}
 
 /** The message for a refused request: field paths come back separately as `fields`. */
 function errorKey(err: unknown): string {
