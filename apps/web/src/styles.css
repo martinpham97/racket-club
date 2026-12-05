@@ -218,3 +218,14 @@ a.rc-button {
   font-family: var(--rc-font-heading, inherit);
   font-weight: 600;
 }
+.rc-notice {
+  border-left: 3px solid var(--rc-color-primary);
+  padding-left: calc(var(--rc-space-unit, 4px) * 3);
+}
+/* A status and its action side by side, centred on each other. */
+.rc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--rc-space-unit, 4px) * 3);
+}
