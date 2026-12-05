@@ -6,6 +6,8 @@ import {
   parseLocalDate,
   type SkillLevel,
 } from '@racket-club/core';
+import type { BookingRecord, BookingStore } from './booking-store';
+import { MAX_SEATS } from './data/bookings';
 import { sessionIdOf } from './data/entities';
 
 /** A class as the admin console sees it: the template, in the coach's wall-clock time. */
@@ -153,11 +155,24 @@ export function templateOf(cls: ClassRecord): ClassTemplate {
   };
 }
 
-/** For local dev without a table, and tests. Sessions start with no bookings. */
-export function memoryScheduleStore(): ScheduleStore {
+/**
+ * For local dev without a table, and tests: classes, sessions and their bookings in one place,
+ * with the same rules as DynamoDB. No await between a check and its write, so concurrent calls
+ * can't interleave.
+ */
+export function memoryScheduleStore(): ScheduleStore & BookingStore {
   const classes = new Map<string, ClassRecord>();
   const sessions = new Map<string, SessionRecord[]>();
+  // tenant#sessionId -> userId -> booking
+  const bookings = new Map<string, Map<string, BookingRecord>>();
   const key = (tenantId: string, classId: string) => `${tenantId}#${classId}`;
+  const find = (tenantId: string, classId: string, slot: string) =>
+    sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
+  const rosterOf = (tenantId: string, s: SessionRecord) => {
+    const k = `${tenantId}#${s.sessionId}`;
+    if (!bookings.has(k)) bookings.set(k, new Map());
+    return bookings.get(k) as Map<string, BookingRecord>;
+  };
   return {
     async createClass(tenantId, cls, generated) {
       const k = key(tenantId, cls.classId);
@@ -208,7 +223,9 @@ export function memoryScheduleStore(): ScheduleStore {
       if (!s) return { kind: 'rejected', reason: 'not-found' };
       if (s.cancelled) return { kind: 'rejected', reason: 'already-cancelled' };
       s.cancelled = true;
-      return { kind: 'cancelled', bookings: 0 };
+      const roster = rosterOf(tenantId, s);
+      for (const b of roster.values()) b.sessionCancelled = true;
+      return { kind: 'cancelled', bookings: roster.size };
     },
     async changeSession(tenantId, classId, slot, changes) {
       const s = sessions.get(key(tenantId, classId))?.find((x) => x.slot === slot);
@@ -221,7 +238,9 @@ export function memoryScheduleStore(): ScheduleStore {
         ...(venue && { venue }),
         ...(movedByHand !== undefined && { movedByHand }),
       });
-      return { kind: 'changed', session: structuredClone(s), bookings: 0 };
+      const roster = rosterOf(tenantId, s);
+      for (const b of roster.values()) Object.assign(b, { startsAt: s.startsAt, venue: s.venue });
+      return { kind: 'changed', session: structuredClone(s), bookings: roster.size };
     },
     async addSession(tenantId, classId, times, opts) {
       const cls = classes.get(key(tenantId, classId));
@@ -245,6 +264,64 @@ export function memoryScheduleStore(): ScheduleStore {
       };
       list.push(session);
       return { kind: 'added', session: structuredClone(session) };
+    },
+
+    async book(tenantId, userId, seats, createdAt) {
+      if (seats.length === 0 || seats.length > MAX_SEATS) {
+        throw new Error(`A booking takes 1 to ${MAX_SEATS} seats, not ${seats.length}`);
+      }
+      for (const seat of seats) {
+        const where = { classId: seat.classId, slot: seat.slot };
+        const s = find(tenantId, seat.classId, seat.slot);
+        if (!s || s.cancelled) return { kind: 'rejected', reason: 'unavailable', ...where };
+        if (s.booked >= s.capacity) return { kind: 'rejected', reason: 'full', ...where };
+        if (rosterOf(tenantId, s).has(userId)) {
+          return { kind: 'rejected', reason: 'already-booked', ...where };
+        }
+      }
+      return {
+        kind: 'booked',
+        bookings: seats.map((seat) => {
+          const s = find(tenantId, seat.classId, seat.slot) as SessionRecord;
+          s.booked += 1;
+          rosterOf(tenantId, s).set(userId, {
+            bookingId: seat.bookingId,
+            sessionId: s.sessionId,
+            classId: seat.classId,
+            slot: seat.slot,
+            startsAt: seat.startsAt,
+            venue: seat.venue,
+            sessionCancelled: false,
+            createdAt,
+          });
+          return { sessionId: s.sessionId, bookingId: seat.bookingId };
+        }),
+      };
+    },
+    async cancel(tenantId, userId, classId, slot) {
+      const s = find(tenantId, classId, slot);
+      const booking = s && rosterOf(tenantId, s).get(userId);
+      if (!s || !booking) return { kind: 'rejected', reason: 'not-booked' };
+      if (booking.sessionCancelled) return { kind: 'rejected', reason: 'session-cancelled' };
+      rosterOf(tenantId, s).delete(userId);
+      s.booked -= 1;
+      return { kind: 'cancelled', bookingId: booking.bookingId };
+    },
+    async bookingsOf(tenantId, userId) {
+      return [...bookings.entries()]
+        .filter(([k]) => k.startsWith(`${tenantId}#`))
+        .flatMap(([, roster]) => {
+          const b = roster.get(userId);
+          return b ? [structuredClone(b)] : [];
+        })
+        .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+    },
+    async sessionsBetween(tenantId, from, to) {
+      return [...sessions.entries()]
+        .filter(([k]) => k.startsWith(`${tenantId}#`))
+        .flatMap(([, list]) => list.filter((s) => s.startsAt >= from && s.startsAt < to))
+        .map((s) => structuredClone(s))
+        .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
     },
   };
 }

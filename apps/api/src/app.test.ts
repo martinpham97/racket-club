@@ -1,4 +1,4 @@
-import { fixedClock } from '@racket-club/core';
+import { fixedClock, HOUR_MS } from '@racket-club/core';
 import { definePlugin } from '@racket-club/plugin-sdk';
 import type { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
@@ -41,7 +41,7 @@ const make = (env: Record<string, string> = {}, extra: { googleSetup?: GoogleSet
     plugins: [hello, coachTools, themeCourt],
     settings: memorySettingsStore(),
     users: memoryUserStore(),
-    schedule: memoryScheduleStore(),
+    ...((store) => ({ schedule: store, bookings: store }))(memoryScheduleStore()),
     clock: fixedClock('2026-12-01T00:00:00.000Z'),
     auth: mockAuth,
     env,
@@ -458,5 +458,173 @@ describe('schedule', () => {
       startTime: '09:00',
     });
     expect(noClass.status).toBe(404);
+  });
+});
+
+describe('booking', () => {
+  // Mondays 6 pm Sydney (07:00Z in summer), 7 December 2026 to 4 January 2027: five sessions.
+  const term = (capacity: number) => ({
+    name: { en: 'Beginners' },
+    venue: 'Sports Hall',
+    weekday: 1,
+    startTime: '18:00',
+    durationMinutes: 90,
+    capacity,
+    price: { cents: 2500, per: 'session' },
+    term: { start: '2026-12-07', end: '2027-01-04' },
+  });
+  const person = (id: string, roles = ['student']) =>
+    JSON.stringify({ id, email: `${id}@example.com`, roles });
+  type Session = { classId: string; slot: string; spotsLeft: number; bookedByMe: boolean };
+
+  async function setup(capacity = 12) {
+    const clock = fixedClock('2026-12-01T00:00:00.000Z');
+    const store = memoryScheduleStore();
+    const app = createApp({
+      plugins: [],
+      settings: memorySettingsStore(),
+      users: memoryUserStore(),
+      schedule: store,
+      bookings: store,
+      clock,
+      auth: mockAuth,
+      env: {},
+    });
+    const send = (user: string, method: string, path: string, body?: unknown) =>
+      app.request(
+        `/api${path}`,
+        as(user, { method, body: body ? JSON.stringify(body) : undefined }),
+      );
+    const created = (await (
+      await send(owner, 'POST', '/admin/classes', term(capacity))
+    ).json()) as {
+      class: { classId: string };
+      sessions: Array<{ slot: string }>;
+    };
+    const sessions = async (user: string) =>
+      (await (await send(user, 'GET', '/sessions')).json()) as Session[];
+    const book = (user: string, slot: string) =>
+      send(user, 'POST', '/bookings', { classId: created.class.classId, slot });
+    const cancel = (user: string, slot: string) =>
+      send(user, 'DELETE', `/bookings/${created.class.classId}/${encodeURIComponent(slot)}`);
+    const mine = async (user: string) =>
+      (await (await send(user, 'GET', '/me/bookings')).json()) as {
+        upcoming: Array<{ slot: string; cancellable: boolean; className: { en: string } }>;
+        past: unknown[];
+      };
+    const slots = created.sessions.map((s) => s.slot);
+    return { clock, send, classId: created.class.classId, slots, sessions, book, cancel, mine };
+  }
+
+  it('lets a student book, see it, and cancel before the cut-off', async () => {
+    const t = await setup();
+    const linh = person('linh');
+    const first = t.slots[0] as string;
+
+    expect((await t.sessions(linh)).map((s) => [s.spotsLeft, s.bookedByMe])[0]).toEqual([
+      12,
+      false,
+    ]);
+    expect((await t.book(linh, first)).status).toBe(201);
+    expect((await t.sessions(linh))[0]).toMatchObject({ spotsLeft: 11, bookedByMe: true });
+    const again = await t.book(linh, first);
+    expect([again.status, await again.json()]).toEqual([409, { error: 'already-booked' }]);
+
+    const { upcoming } = await t.mine(linh);
+    expect(upcoming).toMatchObject([
+      { slot: first, cancellable: true, className: { en: 'Beginners' } },
+    ]);
+    expect((await t.cancel(linh, first)).status).toBe(200);
+    expect((await t.sessions(linh))[0]).toMatchObject({ spotsLeft: 12, bookedByMe: false });
+    expect((await t.mine(linh)).upcoming).toEqual([]);
+  });
+
+  it("refuses to cancel inside the coach's cut-off, with a reason", async () => {
+    const t = await setup();
+    const linh = person('linh');
+    const first = t.slots[0] as string;
+    await t.book(linh, first);
+    t.clock.advance(Date.parse(first) - Date.parse('2026-12-01T00:00:00.000Z') - 23 * HOUR_MS);
+
+    expect((await t.mine(linh)).upcoming[0]?.cancellable).toBe(false);
+    const late = await t.cancel(linh, first);
+    expect([late.status, await late.json()]).toEqual([409, { error: 'past-cutoff' }]);
+  });
+
+  it('books a whole term, or nothing if one session is full', async () => {
+    const t = await setup(1);
+    const [, second] = t.slots as [string, string];
+    expect((await t.book(person('sam'), second)).status).toBe(201);
+
+    const linh = person('linh');
+    const refused = await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
+    expect([refused.status, await refused.json()]).toEqual([409, { error: 'full', slot: second }]);
+    expect((await t.mine(linh)).upcoming).toEqual([]);
+
+    const an = person('an');
+    expect((await t.cancel(person('sam'), second)).status).toBe(200);
+    const whole = await t.send(an, 'POST', '/bookings/term', { classId: t.classId });
+    expect(whole.status).toBe(201);
+    expect((await t.mine(an)).upcoming).toHaveLength(5);
+    const nothing = await t.send(an, 'POST', '/bookings/term', { classId: t.classId });
+    expect(await nothing.json()).toEqual({ error: 'nothing-to-book' });
+  });
+
+  it('refuses closed and cancelled sessions', async () => {
+    const t = await setup();
+    const [first, second] = t.slots as [string, string];
+    await t.send(
+      owner,
+      'POST',
+      `/admin/classes/${t.classId}/sessions/${encodeURIComponent(second)}/cancel`,
+    );
+    expect(await (await t.book(person('linh'), second)).json()).toEqual({ error: 'cancelled' });
+    t.clock.advance(Date.parse(first) - Date.parse('2026-12-01T00:00:00.000Z'));
+    expect(await (await t.book(person('linh'), first)).json()).toEqual({ error: 'closed' });
+  });
+
+  it('shows students only their own bookings', async () => {
+    const t = await setup();
+    await t.book(person('linh'), t.slots[0] as string);
+    expect((await t.mine(person('sam'))).upcoming).toEqual([]);
+    expect((await t.sessions(person('sam')))[0]).toMatchObject({
+      spotsLeft: 11,
+      bookedByMe: false,
+    });
+  });
+
+  it('holds back students who join after the coach turns on approval', async () => {
+    const t = await setup();
+    const early = person('early');
+    await t.send(early, 'GET', '/me'); // joined before approval was on
+    const rules = {
+      cancelCutoffHours: 12,
+      bookingClosesMinutesBefore: 0,
+      approveNewStudents: true,
+    };
+    expect((await t.send(staff, 'PUT', '/admin/settings/booking', rules)).status).toBe(403);
+    expect((await t.send(owner, 'PUT', '/admin/settings/booking', rules)).status).toBe(200);
+    expect(await (await t.send(owner, 'GET', '/admin/settings/booking')).json()).toEqual(rules);
+    t.clock.advance(60_000);
+
+    const late = person('late');
+    expect(await (await t.send(late, 'GET', '/me')).json()).toMatchObject({
+      awaitingApproval: true,
+    });
+    expect(await (await t.book(late, t.slots[0] as string)).json()).toEqual({
+      error: 'awaiting-approval',
+    });
+    expect((await t.book(early, t.slots[0] as string)).status).toBe(201);
+
+    expect((await t.send(late, 'POST', '/admin/students/late/approve')).status).toBe(403);
+    expect((await t.send(staff, 'POST', '/admin/students/late/approve')).status).toBe(200);
+    expect(await (await t.send(late, 'GET', '/me')).json()).toMatchObject({
+      awaitingApproval: false,
+    });
+    expect((await t.book(late, t.slots[0] as string)).status).toBe(201);
+    expect((await t.send(staff, 'POST', '/admin/students/nobody/approve')).status).toBe(404);
+
+    const bad = await t.send(owner, 'PUT', '/admin/settings/booking', { cancelCutoffHours: -1 });
+    expect((await bad.json()) as unknown).toMatchObject({ error: 'invalid' });
   });
 });

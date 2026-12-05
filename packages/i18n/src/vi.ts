@@ -123,7 +123,7 @@ export default {
     },
     errors: {
       field: 'Vui lòng kiểm tra lại',
-      termEnd: 'Phải từ ngày bắt đầu trở đi, và học kỳ không quá một năm',
+      termEnd: 'Phải từ ngày bắt đầu trở đi, và học kỳ không quá 26 tuần',
       weekdayNotInTerm: 'Thứ này không có trong học kỳ',
       overCapacity: 'Một số buổi đã có nhiều học viên đăng ký hơn số này: {sessions}',
       slotTaken: 'Lớp này đã có buổi học vào giờ đó',

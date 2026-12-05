@@ -9,6 +9,8 @@ export interface UserProfile {
   roles: Role[];
   locale: 'en' | 'vi';
   onboarding: (Omit<Onboarding, 'name' | 'locale'> & { completedAt: string }) | null;
+  createdAt: string;
+  approvedAt: string | null;
 }
 
 export interface NewUser {
@@ -32,6 +34,8 @@ export interface UserStore {
     answers: Onboarding,
     now: string,
   ): Promise<UserProfile>;
+  /** The coach lets a student book (see core awaitsApproval). Null if there is no such user. */
+  approve(tenantId: string, userId: string, now: string): Promise<UserProfile | null>;
 }
 
 /** The role a user is listed under: the highest they hold. */
@@ -43,10 +47,10 @@ export function memoryUserStore(): UserStore {
   const users = new Map<string, UserProfile>();
   const key = (t: string, id: string) => `${t}#${id}`;
   return {
-    async ensure(t, u) {
+    async ensure(t, u, now) {
       const found = users.get(key(t, u.userId));
       if (found) return found;
-      const created: UserProfile = { ...u, onboarding: null };
+      const created: UserProfile = { ...u, onboarding: null, createdAt: now, approvedAt: null };
       users.set(key(t, u.userId), created);
       return created;
     },
@@ -60,6 +64,13 @@ export function memoryUserStore(): UserStore {
         locale,
         onboarding: { ...rest, completedAt: now },
       };
+      users.set(key(t, userId), next);
+      return next;
+    },
+    async approve(t, userId, now) {
+      const current = users.get(key(t, userId));
+      if (!current) return null;
+      const next = { ...current, approvedAt: current.approvedAt ?? now };
       users.set(key(t, userId), next);
       return next;
     },

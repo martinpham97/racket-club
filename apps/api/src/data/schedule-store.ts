@@ -31,7 +31,7 @@ const toClass = (i: ClassItem): ClassRecord => ({
   createdAt: i.createdAt,
 });
 
-const toSession = (i: SessionItem): SessionRecord => ({
+export const toSession = (i: SessionItem): SessionRecord => ({
   sessionId: i.sessionId as string,
   classId: i.classId,
   slot: i.slot,

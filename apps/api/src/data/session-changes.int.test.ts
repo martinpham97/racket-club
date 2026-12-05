@@ -11,6 +11,7 @@ import { localNames } from '../local-aws';
 import { newClass } from '../schedule-store';
 import { memorySettingsStore } from '../settings-store';
 import { memoryUserStore } from '../users';
+import { dynamoBookingStore } from './booking-store';
 import { bookSeat } from './bookings';
 import { createDb } from './client';
 import { createEntities, sessionIdOf } from './entities';
@@ -221,6 +222,7 @@ describe('cancelling and moving sessions', () => {
       settings: memorySettingsStore(),
       users: memoryUserStore(),
       schedule: store,
+      bookings: dynamoBookingStore(data),
       auth: mockAuth,
       env: {},
       clock: { now: () => new Date('2026-12-01T00:00:00.000Z') },

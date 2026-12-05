@@ -1,4 +1,4 @@
-import type { Branding } from '@racket-club/core';
+import { type BookingRules, type Branding, defaultBookingRules } from '@racket-club/core';
 
 /**
  * Per-tenant settings. Phase 0 ships an in-memory store for local dev and tests;
@@ -9,11 +9,15 @@ export interface SettingsStore {
   saveBranding(tenantId: string, branding: Partial<Branding>): Promise<void>;
   getActivePlugins(tenantId: string): Promise<string[]>;
   setActivePlugins(tenantId: string, ids: string[]): Promise<void>;
+  /** The coach's booking rules, or the defaults. */
+  getBookingRules(tenantId: string): Promise<BookingRules>;
+  saveBookingRules(tenantId: string, rules: BookingRules): Promise<void>;
 }
 
 export function memorySettingsStore(initial: { activePlugins?: string[] } = {}): SettingsStore {
   const branding = new Map<string, Partial<Branding>>();
   const plugins = new Map<string, string[]>();
+  const rules = new Map<string, BookingRules>();
   return {
     getBranding: async (t) => branding.get(t),
     saveBranding: async (t, b) => {
@@ -22,6 +26,10 @@ export function memorySettingsStore(initial: { activePlugins?: string[] } = {}):
     getActivePlugins: async (t) => plugins.get(t) ?? initial.activePlugins ?? [],
     setActivePlugins: async (t, ids) => {
       plugins.set(t, ids);
+    },
+    getBookingRules: async (t) => rules.get(t) ?? defaultBookingRules,
+    saveBookingRules: async (t, r) => {
+      rules.set(t, r);
     },
   };
 }

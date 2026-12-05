@@ -1,96 +1,126 @@
 import { describe, expect, it } from 'vitest';
-import { cancelBooking, requestBooking, type SessionState, spotsLeft } from './booking';
-import { fixedClock, HOUR_MS } from './clock';
+import {
+  applyBookingRules,
+  awaitsApproval,
+  type BookingRules,
+  checkBooking,
+  checkCancel,
+  defaultBookingRules,
+  parseBookingRules,
+  spotsLeft,
+} from './booking';
 
-const session = (over: Partial<SessionState> = {}): SessionState => ({
-  id: 's1',
-  coachId: 'owner',
-  startsAt: '2026-12-01T08:00:00.000Z',
-  capacity: 2,
-  bookedUserIds: [],
-  waitlistUserIds: [],
-  cancelled: false,
-  ...over,
+const startsAt = '2026-12-07T07:00:00.000Z';
+const at = (iso: string) => new Date(iso);
+
+describe('checkBooking', () => {
+  it('is open until the start, or until bookings close', () => {
+    const session = { startsAt, cancelled: false };
+    expect(checkBooking(session, at('2026-12-07T06:59:00.000Z'), defaultBookingRules)).toEqual({
+      kind: 'open',
+    });
+    expect(checkBooking(session, at(startsAt), defaultBookingRules)).toEqual({
+      kind: 'rejected',
+      reason: 'closed',
+    });
+    const closes30 = { ...defaultBookingRules, bookingClosesMinutesBefore: 30 };
+    expect(checkBooking(session, at('2026-12-07T06:31:00.000Z'), closes30).kind).toBe('rejected');
+    expect(checkBooking(session, at('2026-12-07T06:29:00.000Z'), closes30).kind).toBe('open');
+  });
+
+  it('refuses a cancelled session', () => {
+    expect(
+      checkBooking(
+        { startsAt, cancelled: true },
+        at('2026-12-01T00:00:00.000Z'),
+        defaultBookingRules,
+      ),
+    ).toEqual({ kind: 'rejected', reason: 'cancelled' });
+  });
 });
 
-describe('requestBooking', () => {
-  const clock = fixedClock('2026-11-28T08:00:00.000Z');
-
-  it('books a seat when there is space', () => {
-    const r = requestBooking(session(), 'u1', clock);
-    expect(r.kind).toBe('booked');
-    if (r.kind === 'booked') expect(r.session.bookedUserIds).toEqual(['u1']);
-  });
-
-  it('waitlists in order when full', () => {
-    const full = session({ bookedUserIds: ['a', 'b'], waitlistUserIds: ['c'] });
-    const r = requestBooking(full, 'd', clock);
-    expect(r).toMatchObject({ kind: 'waitlisted', position: 2 });
-  });
-
-  it('never exceeds capacity across many requests', () => {
-    let s = session({ capacity: 5 });
-    for (let i = 0; i < 20; i++) {
-      const r = requestBooking(s, `u${i}`, clock);
-      if (r.kind !== 'rejected') s = r.session;
-    }
-    expect(s.bookedUserIds).toHaveLength(5);
-    expect(s.waitlistUserIds).toHaveLength(15);
-    expect(spotsLeft(s)).toBe(0);
-  });
-
-  it('rejects double booking and double waitlisting', () => {
-    expect(requestBooking(session({ bookedUserIds: ['u1'] }), 'u1', clock)).toEqual({
+describe('checkCancel', () => {
+  it('allows cancelling up to the cut-off and refuses after it', () => {
+    // Default cut-off: 24 hours before 07:00Z on 7 December.
+    expect(checkCancel({ startsAt }, at('2026-12-06T06:59:00.000Z'), defaultBookingRules)).toEqual({
+      kind: 'allowed',
+    });
+    expect(checkCancel({ startsAt }, at('2026-12-06T07:00:00.000Z'), defaultBookingRules)).toEqual({
       kind: 'rejected',
-      reason: 'already-booked',
+      reason: 'past-cutoff',
+    });
+    const noCutoff = { ...defaultBookingRules, cancelCutoffHours: 0 };
+    expect(checkCancel({ startsAt }, at('2026-12-07T06:59:00.000Z'), noCutoff).kind).toBe(
+      'allowed',
+    );
+  });
+});
+
+describe('approval', () => {
+  const since = '2026-12-01T00:00:00.000Z';
+  const rules: BookingRules = { ...defaultBookingRules, approveStudentsSince: since };
+
+  it('holds back students who joined after approval was turned on, until approved', () => {
+    expect(awaitsApproval({ createdAt: '2026-12-02T00:00:00.000Z', approvedAt: null }, rules)).toBe(
+      true,
+    );
+    expect(
+      awaitsApproval({ createdAt: '2026-12-02T00:00:00.000Z', approvedAt: since }, rules),
+    ).toBe(false);
+  });
+
+  it("doesn't hold back students who joined before, or anyone when it is off", () => {
+    expect(awaitsApproval({ createdAt: '2026-11-30T00:00:00.000Z', approvedAt: null }, rules)).toBe(
+      false,
+    );
+    expect(
+      awaitsApproval(
+        { createdAt: '2026-12-02T00:00:00.000Z', approvedAt: null },
+        defaultBookingRules,
+      ),
+    ).toBe(false);
+    // Joined at the very moment approval was turned on: not after it.
+    expect(awaitsApproval({ createdAt: since, approvedAt: null }, rules)).toBe(false);
+  });
+
+  it('keeps the first date approval was turned on, and clears it when turned off', () => {
+    const form = { cancelCutoffHours: 12, bookingClosesMinutesBefore: 0, approveNewStudents: true };
+    const now = at('2026-12-05T00:00:00.000Z');
+    expect(applyBookingRules(defaultBookingRules, form, now).approveStudentsSince).toBe(
+      now.toISOString(),
+    );
+    expect(applyBookingRules(rules, form, now)).toEqual({
+      cancelCutoffHours: 12,
+      bookingClosesMinutesBefore: 0,
+      approveStudentsSince: since,
     });
     expect(
-      requestBooking(session({ bookedUserIds: ['a', 'b'], waitlistUserIds: ['u1'] }), 'u1', clock),
-    ).toEqual({ kind: 'rejected', reason: 'already-waitlisted' });
-  });
-
-  it('rejects cancelled sessions and sessions that have started', () => {
-    expect(requestBooking(session({ cancelled: true }), 'u1', clock)).toMatchObject({
-      reason: 'cancelled',
-    });
-    const late = fixedClock('2026-12-01T08:00:00.000Z');
-    expect(requestBooking(session(), 'u1', late)).toMatchObject({ reason: 'closed' });
+      applyBookingRules(rules, { ...form, approveNewStudents: false }, now).approveStudentsSince,
+    ).toBeNull();
   });
 });
 
-describe('cancelBooking', () => {
-  it('promotes the first waitlisted student', () => {
-    const clock = fixedClock('2026-11-28T08:00:00.000Z');
-    const s = session({ bookedUserIds: ['a', 'b'], waitlistUserIds: ['c', 'd'] });
-    const r = cancelBooking(s, 'a', clock);
-    expect(r.kind).toBe('cancelled');
-    if (r.kind === 'cancelled') {
-      expect(r.promotedUserId).toBe('c');
-      expect(r.session.bookedUserIds).toEqual(['b', 'c']);
-      expect(r.session.waitlistUserIds).toEqual(['d']);
-    }
+describe('parseBookingRules', () => {
+  it('accepts whole numbers in range and a yes/no for approval', () => {
+    const form = {
+      cancelCutoffHours: 24,
+      bookingClosesMinutesBefore: 60,
+      approveNewStudents: false,
+    };
+    expect(parseBookingRules(form)).toEqual({ kind: 'valid', value: form });
   });
 
-  it('enforces the cut-off unless forced by staff', () => {
-    const clock = fixedClock('2026-12-01T08:00:00.000Z');
-    clock.advance(-23 * HOUR_MS); // 23 hours before start, cut-off is 24
-    const s = session({ bookedUserIds: ['a'] });
-    expect(cancelBooking(s, 'a', clock)).toEqual({ kind: 'rejected', reason: 'past-cutoff' });
-    expect(cancelBooking(s, 'a', clock, undefined, true).kind).toBe('cancelled');
-  });
-
-  it('lets a student leave the waitlist at any time', () => {
-    const clock = fixedClock('2026-12-01T07:00:00.000Z');
-    const s = session({ bookedUserIds: ['a', 'b'], waitlistUserIds: ['c'] });
-    const r = cancelBooking(s, 'c', clock);
-    expect(r).toMatchObject({ kind: 'cancelled', promotedUserId: null });
-  });
-
-  it('rejects students who are not on the session', () => {
-    const clock = fixedClock('2026-11-28T08:00:00.000Z');
-    expect(cancelBooking(session(), 'x', clock)).toEqual({
-      kind: 'rejected',
-      reason: 'not-booked',
+  it('names every field that is wrong', () => {
+    expect(parseBookingRules({ cancelCutoffHours: -1, bookingClosesMinutesBefore: 1.5 })).toEqual({
+      kind: 'invalid',
+      fields: ['cancelCutoffHours', 'bookingClosesMinutesBefore', 'approveNewStudents'],
     });
+  });
+});
+
+describe('spotsLeft', () => {
+  it('never goes below zero', () => {
+    expect(spotsLeft({ capacity: 12, booked: 5 })).toBe(7);
+    expect(spotsLeft({ capacity: 12, booked: 12 })).toBe(0);
   });
 });

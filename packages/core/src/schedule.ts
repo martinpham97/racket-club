@@ -27,8 +27,11 @@ export type ClassTemplateResult =
   | { kind: 'valid'; value: ClassTemplate }
   | { kind: 'invalid'; fields: string[] };
 
-/** A term may run at most a year, so a class and all its sessions fit one transaction. */
-export const MAX_TERM_DAYS = 366;
+/**
+ * A term may run at most 26 weeks: booking a whole term takes two writes per session in one
+ * transaction (DynamoDB takes 100), so even with one-offs added it fits.
+ */
+export const MAX_TERM_DAYS = 26 * 7;
 /**
  * Cancelling or moving a session changes it and every booking in one transaction (DynamoDB
  * takes 100 items), so a session holds at most 99 students. A badminton session never nears it.
