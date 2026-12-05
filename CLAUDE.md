@@ -2,7 +2,7 @@
 
 Racket Club is a free, MIT-licensed, self-hosted booking app for badminton coaches. Each coach
 deploys their own copy into their own AWS account with one click. Everything beyond the core is
-a plugin. The full design is in `docs/design.md`; the current work plan is `docs/phase-0.md`.
+a plugin. The full design is in `docs/design.md`; the current work plan is `docs/phase-1.md`.
 When the design and this file disagree, ask before choosing.
 
 ## Commands
@@ -103,4 +103,4 @@ racket-club.config.ts  Which plugins are compiled into a deployment
 - Small pure functions with discriminated-union results (`{ kind: 'booked' } | { kind: 'rejected', reason }`)
   rather than throwing for expected outcomes.
 - Comments explain why, not what.
-- Commit messages: imperative mood, one change per PR, link the task id from `docs/phase-0.md`.
+- Commit messages: imperative mood, one change per PR, link the task id from `docs/phase-<n>.md`.
