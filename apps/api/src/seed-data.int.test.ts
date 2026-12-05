@@ -31,7 +31,7 @@ describe('seedDemoData', () => {
 
     // Mondays 6 pm in Sydney (summer time, UTC+11).
     const first = await data.entities.session
-      .get({ tenantId, classId: 'beginners', startsAt: '2026-12-07T07:00:00.000Z' })
+      .get({ tenantId, classId: 'beginners', slot: '2026-12-07T07:00:00.000Z' })
       .go();
     expect(first.data).toMatchObject({ capacity: 12, cancelled: false });
     const roster = await data.entities.booking.query

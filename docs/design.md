@@ -161,7 +161,7 @@ All data lives in one DynamoDB table with generic keys (`pk`, `sk`) and two glob
 | -------------------------- | --------------- | -------------------- | ---------------------------------------------------------------- |
 | User (student / staff)     | `USER#<id>`     | `PROFILE`            | Get profile; list students by name (gsi1)                        |
 | Class (recurring template) | `CLASS#<id>`    | `META`               | List active classes, level, venue, capacity, price               |
-| Session (one occurrence)   | `CLASS#<id>`    | `SESSION#<startIso>` | Upcoming sessions per class; calendar by date (gsi1)             |
+| Session (one occurrence)   | `CLASS#<id>`    | `SESSION#<slot>`     | Upcoming sessions per class; calendar by date (gsi1)             |
 | Booking                    | `SESSION#<id>`  | `BOOKING#<userId>`   | Roster per session; a student's bookings (gsi1 = `USER#<id>`)    |
 | Waitlist entry             | `SESSION#<id>`  | `WAIT#<ts>#<userId>` | Promote in order when a spot frees up                            |
 | Invoice / charge           | `USER#<id>`     | `INVOICE#<id>`       | Unpaid invoices per student; all unpaid (gsi2 = `STATUS#unpaid`) |
@@ -172,6 +172,7 @@ All data lives in one DynamoDB table with generic keys (`pk`, `sk`) and two glob
 
 **Rules**
 
+- A session's slot is the UTC start it was first scheduled for, and its id is `<classId>_<slot>`. Moving a session changes its `startsAt`, never its slot, so its bookings and seat count stay with it.
 - Money is stored as integer cents plus a currency code (`AUD`). Times are stored as UTC ISO strings, displayed in the coach's timezone (default `Australia/Sydney`).
 - Booking a spot uses a DynamoDB transaction: increment the session's `booked` count with a condition `booked < capacity`, and write the booking. No overbooking under race conditions.
 - Every write emits a domain event from the DynamoDB stream to EventBridge, so plugins react to changes without core calling them directly.

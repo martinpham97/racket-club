@@ -16,9 +16,13 @@ const key = <const F extends string, const C extends readonly string[]>(
   composite: C,
 ) => ({ field, template, composite, casing: 'none' }) as const;
 
-/** A session is one occurrence of a class, so its id is derived from the class and start. */
-export function sessionIdOf(classId: string, startsAt: string): string {
-  return `${classId}_${startsAt}`;
+/**
+ * A session is one occurrence of a class: its id comes from the class and its slot, the start
+ * it was first scheduled for. Moving a session changes `startsAt`, never the slot, so its id,
+ * bookings and seat count stay with it.
+ */
+export function sessionIdOf(classId: string, slot: string): string {
+  return `${classId}_${slot}`;
 }
 
 export function createEntities(client: DynamoDBDocumentClient, table: string) {
@@ -96,13 +100,23 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         classId: { type: 'string', required: true, readOnly: true },
         coachId: { type: 'string', required: true },
         name: { type: 'string', required: true },
+        /** Optional Vietnamese name; the app falls back to `name`. */
+        nameVi: { type: 'string' },
         level: { type: 'string' },
-        venue: { type: 'string' },
+        venue: { type: 'string', required: true },
         capacity: { type: 'number', required: true },
         priceCents: { type: 'number', required: true },
+        pricePer: { type: ['session', 'term'] as const, required: true },
         currency: { type: 'string', required: true },
+        // The template the sessions were generated from, in the coach's wall-clock time.
+        weekday: { type: 'number', required: true },
+        startTime: { type: 'string', required: true }, // HH:MM
         durationMinutes: { type: 'number', required: true },
+        termStart: { type: 'string', required: true }, // YYYY-MM-DD
+        termEnd: { type: 'string', required: true },
+        timeZone: { type: 'string', required: true },
         active: { type: 'boolean', required: true, default: true },
+        createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {
         byId: {
@@ -125,12 +139,14 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
       attributes: {
         tenantId,
         classId: { type: 'string', required: true, readOnly: true },
-        startsAt: { type: 'string', required: true, readOnly: true },
+        /** The start this session was scheduled for: its identity (see sessionIdOf). */
+        slot: { type: 'string', required: true, readOnly: true },
+        startsAt: { type: 'string', required: true },
         sessionId: {
           type: 'string',
           readOnly: true,
-          watch: ['classId', 'startsAt'],
-          set: (_, item) => sessionIdOf(item.classId, item.startsAt),
+          watch: ['classId', 'slot'],
+          set: (_, item) => sessionIdOf(item.classId, item.slot),
         },
         coachId: { type: 'string', required: true },
         endsAt: { type: 'string', required: true },
@@ -143,7 +159,7 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
       indexes: {
         byClass: {
           pk: key('pk', 'T#${tenantId}#CLASS#${classId}', ['tenantId', 'classId']),
-          sk: key('sk', 'SESSION#${startsAt}', ['startsAt']),
+          sk: key('sk', 'SESSION#${slot}', ['slot']),
         },
         calendar: {
           index: 'gsi1',
@@ -164,7 +180,9 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         userId: { type: 'string', required: true, readOnly: true },
         bookingId: { type: 'string', required: true, readOnly: true },
         classId: { type: 'string', required: true, readOnly: true },
-        startsAt: { type: 'string', required: true, readOnly: true },
+        slot: { type: 'string', required: true, readOnly: true },
+        /** The session's start, for the student's list; follows the session if it moves. */
+        startsAt: { type: 'string', required: true },
         createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {

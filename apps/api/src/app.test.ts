@@ -6,11 +6,13 @@ import themeCourt from '../../../plugins/theme-court/src/index';
 import { createApp } from './app';
 import { declaresAccess, mockAuth } from './auth';
 import type { GoogleSetup } from './google-sign-in';
+import { memoryScheduleStore } from './schedule-store';
 import { memorySettingsStore } from './settings-store';
 import { memoryUserStore } from './users';
 
 const owner = JSON.stringify({ id: 'coach', email: 'coach@example.com', roles: ['owner'] });
 const student = JSON.stringify({ id: 'stu', email: 'stu@example.com', roles: ['student'] });
+const staff = JSON.stringify({ id: 'alex', email: 'alex@example.com', roles: ['staff'] });
 
 const hello = definePlugin({
   id: 'hello',
@@ -39,6 +41,7 @@ const make = (env: Record<string, string> = {}, extra: { googleSetup?: GoogleSet
     plugins: [hello, coachTools, themeCourt],
     settings: memorySettingsStore(),
     users: memoryUserStore(),
+    schedule: memoryScheduleStore(),
     clock: fixedClock('2026-12-01T00:00:00.000Z'),
     auth: mockAuth,
     env,
@@ -267,5 +270,101 @@ describe('plugins and themes', () => {
       }),
     );
     expect(bad.status).toBe(400);
+  });
+});
+
+describe('schedule', () => {
+  const classForm = {
+    name: { en: 'Beginners', vi: 'Người mới bắt đầu' },
+    level: 'beginner',
+    venue: 'Sports Hall',
+    weekday: 1,
+    startTime: '18:00',
+    durationMinutes: 90,
+    capacity: 12,
+    price: { cents: 2500, per: 'session' },
+    // Crosses the end of daylight saving in Sydney (4 April 2027).
+    term: { start: '2027-03-22', end: '2027-04-12' },
+  };
+  type ClassView = {
+    class: { classId: string; coachId: string; price: unknown; timeZone: string };
+    sessions: Array<{ startsAt: string; capacity: number; booked: number }>;
+  };
+  const create = (app: ReturnType<typeof make>, user = owner, body: unknown = classForm) =>
+    app.request('/api/admin/classes', as(user, { method: 'POST', body: JSON.stringify(body) }));
+
+  it("creates a class and its sessions in the coach's timezone", async () => {
+    const app = make();
+    const res = await create(app);
+    expect(res.status).toBe(201);
+    const view = (await res.json()) as ClassView;
+    expect(view.class).toMatchObject({
+      coachId: 'coach',
+      timeZone: 'Australia/Sydney',
+      price: { cents: 2500, currency: 'AUD', per: 'session' },
+    });
+    expect(view.sessions.map((s) => s.startsAt)).toEqual([
+      '2027-03-22T07:00:00.000Z',
+      '2027-03-29T07:00:00.000Z',
+      '2027-04-05T08:00:00.000Z',
+      '2027-04-12T08:00:00.000Z',
+    ]);
+    expect(view.sessions.every((s) => s.capacity === 12 && s.booked === 0)).toBe(true);
+
+    const list = await app.request('/api/admin/classes', as(staff));
+    expect(((await list.json()) as unknown[]).length).toBe(1);
+    const one = await app.request(`/api/admin/classes/${view.class.classId}`, as(staff));
+    expect(((await one.json()) as ClassView).sessions).toHaveLength(4);
+  });
+
+  it('uses the timezone the deployment is set to', async () => {
+    const view = (await (await create(make({ TIMEZONE: 'Asia/Ho_Chi_Minh' }))).json()) as ClassView;
+    expect(view.sessions[0]?.startsAt).toBe('2027-03-22T11:00:00.000Z');
+  });
+
+  it('says which fields are wrong', async () => {
+    const res = await create(make(), owner, { ...classForm, startTime: '6pm', capacity: 0 });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid', fields: ['startTime', 'capacity'] });
+  });
+
+  it('lets staff see the schedule but only the coach change it', async () => {
+    const app = make();
+    expect((await create(app, staff)).status).toBe(403);
+    expect((await create(app, student)).status).toBe(403);
+    expect((await app.request('/api/admin/classes', as(student))).status).toBe(403);
+    expect((await app.request('/api/admin/classes')).status).toBe(401);
+    const { class: cls } = (await (await create(app)).json()) as ClassView;
+    const edit = (user: string) =>
+      app.request(
+        `/api/admin/classes/${cls.classId}`,
+        as(user, { method: 'PATCH', body: JSON.stringify({ price: { cents: 1, per: 'term' } }) }),
+      );
+    expect((await edit(staff)).status).toBe(403);
+    expect((await edit(owner)).status).toBe(200);
+  });
+
+  it('edits the name, level and price, and refuses the rest for now', async () => {
+    const app = make();
+    const { class: cls } = (await (await create(app)).json()) as ClassView;
+    const patch = (body: unknown, id = cls.classId) =>
+      app.request(
+        `/api/admin/classes/${id}`,
+        as(owner, { method: 'PATCH', body: JSON.stringify(body) }),
+      );
+
+    const res = await patch({ name: { en: 'Starters' }, price: { cents: 9000, per: 'term' } });
+    expect(await res.json()).toMatchObject({
+      name: { en: 'Starters', vi: null },
+      level: 'beginner',
+      price: { cents: 9000, currency: 'AUD', per: 'term' },
+    });
+    const bad = await patch({ capacity: 4 });
+    expect([bad.status, await bad.json()]).toEqual([
+      400,
+      { error: 'invalid', fields: ['capacity'] },
+    ]);
+    expect((await patch({ level: null }, 'missing')).status).toBe(404);
+    expect((await app.request('/api/admin/classes/missing', as(owner))).status).toBe(404);
   });
 });

@@ -67,7 +67,15 @@ export async function runBookingRace(
   const classIds: string[] = [];
 
   const book = (classId: string, userId: string) =>
-    bookSeat(data, { tenantId, classId, startsAt, userId, bookingId: randomUUID(), createdAt });
+    bookSeat(data, {
+      tenantId,
+      classId,
+      slot: startsAt,
+      startsAt,
+      userId,
+      bookingId: randomUUID(),
+      createdAt,
+    });
 
   async function round(kind: RaceRound['kind']): Promise<RaceRound> {
     const classId = `race-${randomUUID()}`;
@@ -76,6 +84,7 @@ export async function runBookingRace(
       .create({
         tenantId,
         classId,
+        slot: startsAt,
         startsAt,
         endsAt: '2030-01-06T08:30:00.000Z',
         coachId: 'race',
@@ -100,7 +109,7 @@ export async function runBookingRace(
       else if (r.value.reason === 'full') full++;
       else errors.push(`rejected: ${r.value.reason}`);
     }
-    const session = await data.entities.session.get({ tenantId, classId, startsAt }).go();
+    const session = await data.entities.session.get({ tenantId, classId, slot: startsAt }).go();
     const roster = await data.entities.booking.query
       .roster({ tenantId, sessionId: sessionIdOf(classId, startsAt) })
       .go({ pages: 'all' });
@@ -127,7 +136,7 @@ export async function runBookingRace(
         .roster({ tenantId, sessionId })
         .go({ pages: 'all' });
       for (const b of roster.data) await data.entities.booking.delete(b).go();
-      await data.entities.session.delete({ tenantId, classId, startsAt }).go();
+      await data.entities.session.delete({ tenantId, classId, slot: startsAt }).go();
     }
   }
 
