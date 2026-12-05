@@ -78,7 +78,9 @@ This creates `plugins/my-plugin` with a manifest, `en` and `vi` translations and
    (`'stringing.order.created'`).
 4. Hooks must be idempotent and must never throw into the caller: a failing hook can't fail a
    booking.
-5. Plugin data lives under its own `P#<pluginId>#` keys.
+5. Plugin data lives under its own `P#<pluginId>#` keys. Keep one record per item (query
+   related ones with `ctx.store.query(prefix)`) rather than a growing array, and change
+   balances or counts with `ctx.store.transact`, never read-then-write.
 6. Ship `en` and `vi` translations with identical keys, and tests (70% line coverage).
 
 If your plugin needs something the SDK doesn't offer, propose an extension point (hook, filter

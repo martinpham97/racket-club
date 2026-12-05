@@ -168,7 +168,7 @@ All data lives in one DynamoDB table with generic keys (`pk`, `sk`) and two glob
 | Payment                    | `INVOICE#<id>`   | `PAYMENT#<id>`       | Ledger per invoice: method `manual`, `stripe`, `payto`           |
 | Push subscription          | `USER#<id>`      | `PUSH#<hash>`        | Fan-out to all of a student's devices                            |
 | Settings                   | `TENANT`         | `SETTINGS`           | Branding, languages, timezone, enabled plugins                   |
-| Plugin record              | `P#<pluginId>#…` | plugin-defined       | Owned and migrated by the plugin                                 |
+| Plugin record              | `P#<pluginId>#`  | plugin-defined key   | Owned and migrated by the plugin; query by key prefix            |
 
 **Rules**
 

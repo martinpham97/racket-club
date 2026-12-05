@@ -7,7 +7,7 @@ import {
 import { definePlugin } from '@racket-club/plugin-sdk';
 import { makeEvent } from '@racket-club/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
-import gamification, { type LedgerEntry } from '../../../../plugins/gamification/src/index';
+import gamification, { entriesOf } from '../../../../plugins/gamification/src/index';
 import { bookSeat } from '../data/bookings';
 import { dynamoPluginStore } from '../data/plugin-store';
 import { localClients, localNames, routeEventsToQueue } from '../local-aws';
@@ -111,11 +111,9 @@ describe('domain events (stream -> EventBridge -> SQS -> worker)', () => {
       expect(await processQueueMessage(m.Body ?? '', deps)).toBe(true);
     }
 
-    const ledger = await dynamoPluginStore(deps.db, tenantId, 'gamification').get<LedgerEntry[]>(
-      'ledger#linh',
-    );
+    const ledger = await entriesOf(dynamoPluginStore(deps.db, tenantId, 'gamification'), 'linh');
     expect(hookRuns).toBe(1);
-    expect(ledger?.map((e) => [e.reason, e.xp, e.coins])).toEqual([['book', 2, 0]]);
+    expect(ledger.map((e) => [e.reason, e.xp, e.coins])).toEqual([['book', 2, 0]]);
   });
 
   it('retries a failed hook on redelivery, and only that hook', async () => {
