@@ -142,7 +142,11 @@ export class PluginRegistry {
     return failures;
   }
 
-  /** Pass a value through every active plugin's filter, lowest priority first. */
+  /**
+   * Pass a value through every active plugin's filter, lowest priority first. A filter that
+   * throws is logged and skipped (the value goes on unchanged by it), so one broken plugin
+   * can't fail the request.
+   */
   applyFilters<K extends FilterName>(
     name: K,
     value: FilterMap[K],
@@ -152,14 +156,21 @@ export class PluginRegistry {
       .map((p) => ({ p, reg: p.filters?.[name] }))
       .filter((x): x is { p: AnyPlugin; reg: NonNullable<typeof x.reg> } => x.reg !== undefined)
       .sort((a, b) => (a.reg.priority ?? 10) - (b.reg.priority ?? 10));
-    return regs.reduce(
-      (acc, { p, reg }) =>
-        (reg.apply as (v: FilterMap[K], c: PluginContext<unknown>) => FilterMap[K])(
+    return regs.reduce((acc, { p, reg }) => {
+      const ctx = makeContext(p);
+      try {
+        return (reg.apply as (v: FilterMap[K], c: PluginContext<unknown>) => FilterMap[K])(
           acc,
-          makeContext(p),
-        ),
-      value,
-    );
+          ctx,
+        );
+      } catch (error) {
+        ctx.log.error('filter failed; skipped', {
+          filter: name,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return acc;
+      }
+    }, value);
   }
 
   /** Components that active plugins put into a named UI slot. */

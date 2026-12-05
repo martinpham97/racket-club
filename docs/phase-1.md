@@ -149,7 +149,8 @@ covers offline My bookings; no "Racket Club" string remains in shipped UI outsid
 
 - Edit profile (photo, phone, level, language, notification preferences), My bookings
   (upcoming and past), attendance history, balance and payment history.
-- Plugin tab slot (stays empty until Phase 2 turns plugins on).
+- Plugin tab slot (stays empty until Phase 2 turns plugins on), rendered inside an error
+  boundary so a failing plugin shows nothing instead of breaking the page (moved from 1.3).
 - Download my data (JSON) and delete my account (Australian Privacy Act).
 
 **Done when:** a student can see only their own records (API tests for every route); export

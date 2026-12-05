@@ -4,7 +4,7 @@ import type { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import themeCourt from '../../../plugins/theme-court/src/index';
 import { createApp } from './app';
-import { mockAuth } from './auth';
+import { declaresAccess, mockAuth } from './auth';
 import type { GoogleSetup } from './google-sign-in';
 import { memorySettingsStore } from './settings-store';
 import { memoryUserStore } from './users';
@@ -22,10 +22,21 @@ const hello = definePlugin({
   },
 });
 
+const coachTools = definePlugin({
+  id: 'coach-tools',
+  name: { en: 'Coach tools', vi: 'Công cụ huấn luyện viên' },
+  version: '0.1.0',
+  requiresCore: '^0.1.0',
+  routeRoles: ['owner', 'staff'],
+  routes: (router) => {
+    (router as Hono).get('/report', (c) => c.json({ ok: true }));
+  },
+});
+
 const make = (env: Record<string, string> = {}, extra: { googleSetup?: GoogleSetup } = {}) =>
   createApp({
     ...extra,
-    plugins: [hello, themeCourt],
+    plugins: [hello, coachTools, themeCourt],
     settings: memorySettingsStore(),
     users: memoryUserStore(),
     clock: fixedClock('2026-12-01T00:00:00.000Z'),
@@ -194,7 +205,38 @@ describe('setup wizard: Google sign-in', () => {
   });
 });
 
+describe('every route declares who may call it', () => {
+  it('has requireRole or publicRoute on each route, its own or its mount', () => {
+    const { routes } = make();
+    const mounts = routes.filter((r) => r.method === 'ALL' && r.path.endsWith('/*'));
+    const endpoints = routes.filter((r) => r.method !== 'ALL');
+    const undeclared = endpoints
+      .filter(
+        (e) =>
+          !routes.some(
+            (r) => r.method === e.method && r.path === e.path && declaresAccess(r.handler),
+          ) &&
+          !mounts.some((m) => e.path.startsWith(m.path.slice(0, -1)) && declaresAccess(m.handler)),
+      )
+      .map((e) => `${e.method} ${e.path}`);
+    expect(endpoints.length).toBeGreaterThan(5);
+    expect(undeclared).toEqual([]);
+  });
+});
+
 describe('plugins and themes', () => {
+  it("checks a plugin route's roles before the plugin runs", async () => {
+    const app = make();
+    await app.request('/api/admin/plugins/hello/activate', as(owner, { method: 'POST' }));
+    await app.request('/api/admin/plugins/coach-tools/activate', as(owner, { method: 'POST' }));
+
+    expect((await app.request('/api/p/hello/ping')).status).toBe(401);
+    expect((await app.request('/api/p/hello/ping', as(student))).status).toBe(200);
+    expect((await app.request('/api/p/coach-tools/report')).status).toBe(401);
+    expect((await app.request('/api/p/coach-tools/report', as(student))).status).toBe(403);
+    expect((await app.request('/api/p/coach-tools/report', as(owner))).status).toBe(200);
+  });
+
   it('only serves plugin routes once the coach activates the plugin', async () => {
     const app = make();
     expect((await app.request('/api/p/hello/ping', as(student))).status).toBe(404);

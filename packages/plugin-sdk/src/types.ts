@@ -2,6 +2,7 @@ import type { Clock, CoreEventMap, DomainEvent } from '@racket-club/core';
 import type { ThemeDefinition } from './theme';
 
 export type Locale = 'en' | 'vi';
+export type Role = 'owner' | 'staff' | 'student';
 export type LocalizedText = Record<Locale, string>;
 
 /** Anything with a `parse` method works, e.g. a Zod schema. */
@@ -143,6 +144,12 @@ export interface PluginDefinition<S = Record<string, never>> {
   settings?: SettingsSchema<S>;
   /** Mounted at /api/p/<id>. Receives the framework router (Hono in apps/api). */
   routes?: (router: unknown) => void;
+  /**
+   * Who may call `routes`: signed-in users with one of these roles. Defaults to every signed-in
+   * user; core checks it before any plugin code runs. Students only reach their own records,
+   * so routes still filter by the caller.
+   */
+  routeRoles?: Role[];
   /** Core domain events (typed payloads). */
   hooks?: { [N in CoreEventName]?: ActionHandler<N, S> };
   /** Events emitted by other plugins, keyed '<pluginId>.<event>'. */
