@@ -61,6 +61,7 @@ pnpm seed         # demo coach, 20 students, a term of classes, bookings and inv
 | `pnpm create-plugin <id>` | Scaffold a new plugin with tests                        |
 | `pnpm sandbox`            | Deploy a personal stack to your AWS account             |
 | `pnpm sandbox reset`      | Empty that stack's data and users, keeping the coach    |
+| `pnpm sandbox race`       | Race bookings for the last seat on that stack's table   |
 
 ### Repository layout
 
