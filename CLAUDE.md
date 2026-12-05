@@ -92,6 +92,9 @@ racket-club.config.ts  Which plugins are compiled into a deployment
 **Security and privacy**
 
 - Every API route declares its roles with `requireRole(...)`; students only see their own records.
+  The only exceptions are `/api/health`, `/api/config` and `/api/theme.css`, marked `publicRoute`
+  (API Gateway leaves exactly these without the authorizer). Plugin routes get the manifest's
+  `routeRoles`, or any signed-in user.
 - `AUTH_MODE=mock` is for local dev only; the CDK stack always sets `cognito`.
 - Secrets go in SSM SecureString parameters, never in env files committed to git or in code.
 - Juniors (under 18) sign in themselves; guardian details are captured at onboarding; juniors are

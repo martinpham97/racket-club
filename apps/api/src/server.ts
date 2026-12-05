@@ -27,6 +27,17 @@ export function buildApp(env: Record<string, string | undefined> = process.env) 
   });
 }
 
+/**
+ * The app as the API Lambda runs it. Refuses to start unless tokens are checked by Cognito:
+ * mock sign-in trusts a header anyone can send.
+ */
+export function buildLambdaApp(env: Record<string, string | undefined> = process.env) {
+  if (env.AUTH_MODE !== 'cognito') {
+    throw new Error(`The API Lambda needs AUTH_MODE=cognito, not "${env.AUTH_MODE ?? ''}"`);
+  }
+  return buildApp(env);
+}
+
 /** The stack sets these; without them (local dev) the setup step reports it is unavailable. */
 export function googleSetupFromEnv(
   env: Record<string, string | undefined>,

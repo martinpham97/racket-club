@@ -6,7 +6,7 @@ import {
   themeStylesheet,
 } from '@racket-club/plugin-sdk';
 import { Hono, type MiddlewareHandler } from 'hono';
-import { type AuthUser, type AuthVariables, requireRole } from './auth';
+import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
 import type { SettingsStore } from './settings-store';
@@ -51,10 +51,10 @@ export function createApp(deps: AppDeps) {
     };
   };
 
-  app.get('/health', (c) => c.json({ ok: true, version: CORE_VERSION }));
+  app.get('/health', publicRoute, (c) => c.json({ ok: true, version: CORE_VERSION }));
 
   // Public: what the web app needs before sign-in (name, theme, languages, active plugins).
-  app.get('/config', async (c) => {
+  app.get('/config', publicRoute, async (c) => {
     const { branding, theme, reg } = await themeFor(c.get('tenantId'));
     return c.json({
       branding,
@@ -71,7 +71,7 @@ export function createApp(deps: AppDeps) {
     });
   });
 
-  app.get('/theme.css', async (c) => {
+  app.get('/theme.css', publicRoute, async (c) => {
     const { theme } = await themeFor(c.get('tenantId'));
     c.header('content-type', 'text/css; charset=utf-8');
     c.header('cache-control', 'public, max-age=60');
@@ -209,9 +209,12 @@ export function createApp(deps: AppDeps) {
   });
 
   // ---- Plugin routes: /api/p/<id>/..., 404 unless the plugin is active ------------
+  // Roles are checked before any plugin code runs: the manifest's `routeRoles`, or any
+  // signed-in user.
   for (const plugin of deps.plugins) {
     if (!plugin.routes) continue;
     const sub = new Hono<{ Variables: AuthVariables & { tenantId: string } }>();
+    sub.use('*', plugin.routeRoles ? requireRole(...plugin.routeRoles) : signedIn);
     sub.use('*', async (c, next) => {
       const active = await deps.settings.getActivePlugins(c.get('tenantId'));
       if (!active.includes(plugin.id)) return c.json({ error: 'not found' }, 404);

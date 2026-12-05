@@ -123,6 +123,14 @@ describe('auth', () => {
     expect(resource.DependsOn?.some((d) => d.startsWith('UsersWebClient'))).toBe(true);
   });
 
+  it('runs the API Lambda with Cognito auth, never mock', () => {
+    const fns = Object.entries(template.findResources('AWS::Lambda::Function')).filter(([id]) =>
+      id.startsWith('Api'),
+    ) as Array<[string, { Properties: { Environment?: { Variables?: Record<string, unknown> } } }]>;
+    expect(fns).toHaveLength(1);
+    expect(fns[0]?.[1].Properties.Environment?.Variables?.AUTH_MODE).toBe('cognito');
+  });
+
   it('protects every API route except health, config and theme', () => {
     const routes = template.findResources('AWS::ApiGatewayV2::Route');
     const open = Object.values(routes)

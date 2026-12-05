@@ -1,7 +1,8 @@
 import { pickLocale } from '@racket-club/i18n';
+import type { Role } from '@racket-club/plugin-sdk';
 import type { MiddlewareHandler } from 'hono';
 
-export type Role = 'owner' | 'staff' | 'student';
+export type { Role };
 
 export interface AuthUser {
   id: string;
@@ -80,11 +81,30 @@ export const cognitoAuth: MiddlewareHandler<{ Variables: AuthVariables }> = asyn
   await next();
 };
 
-export function requireRole(...allowed: Role[]): MiddlewareHandler<{ Variables: AuthVariables }> {
-  return async (c, next) => {
+type AuthMiddleware = MiddlewareHandler<{ Variables: AuthVariables }>;
+
+/** Middleware that states who may call a route; a test checks every route has one. */
+const accessChecks = new WeakSet<AuthMiddleware>();
+
+export function requireRole(...allowed: Role[]): AuthMiddleware {
+  const check: AuthMiddleware = async (c, next) => {
     const user = c.get('user');
     if (!user) return c.json({ error: 'sign in required' }, 401);
     if (!user.roles.some((r) => allowed.includes(r))) return c.json({ error: 'forbidden' }, 403);
     await next();
   };
+  accessChecks.add(check);
+  return check;
 }
+
+/**
+ * Marks a route as open to anyone, signed in or not. Only what the web app needs before sign-in
+ * (`/api/health`, `/api/config`, `/api/theme.css`); API Gateway leaves exactly these unprotected.
+ */
+export const publicRoute: AuthMiddleware = async (_c, next) => {
+  await next();
+};
+accessChecks.add(publicRoute);
+
+export const declaresAccess = (handler: unknown): boolean =>
+  accessChecks.has(handler as AuthMiddleware);

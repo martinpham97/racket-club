@@ -173,6 +173,45 @@ describe('PluginRegistry', () => {
     expect(completed).toBe(1);
   });
 
+  it('skips a throwing filter, logs it and keeps the others', () => {
+    const broken = definePlugin({
+      id: 'broken-tab',
+      ...base,
+      filters: {
+        'profile.tabs': {
+          priority: 5,
+          apply: () => {
+            throw new Error('boom');
+          },
+        },
+      },
+    });
+    const good = definePlugin({
+      id: 'good-tab',
+      ...base,
+      filters: { 'profile.tabs': { apply: (tabs) => [...tabs, { id: 'g', labelKey: 'g' }] } },
+    });
+    const reg = new PluginRegistry([broken, good], '0.1.0');
+    reg.activate('broken-tab');
+    reg.activate('good-tab');
+    const errors: Array<{ msg: string; data?: Record<string, unknown> }> = [];
+    const ctx = (p: PluginDefinition<unknown>) => ({
+      ...createTestContext(p),
+      log: {
+        info: () => {},
+        warn: () => {},
+        error: (msg: string, data?: Record<string, unknown>) => void errors.push({ msg, data }),
+      },
+    });
+
+    const tabs = reg.applyFilters('profile.tabs', [{ id: 'core', labelKey: 'core' }], ctx);
+
+    expect(tabs.map((t) => t.id)).toEqual(['core', 'g']);
+    expect(errors).toEqual([
+      { msg: 'filter failed; skipped', data: { filter: 'profile.tabs', error: 'boom' } },
+    ]);
+  });
+
   it('applies filters in priority order', () => {
     const add = definePlugin({
       id: 'add-tab',
