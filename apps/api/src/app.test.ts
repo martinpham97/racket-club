@@ -693,6 +693,107 @@ describe('booking', () => {
       expect((await invoices(t, linh))[0]).toMatchObject({ overdue: true });
     });
 
+    it('records payments and refunds once each, and the balance follows', async () => {
+      const t = await setup();
+      const linh = person('linh');
+      await t.send(linh, 'GET', '/me');
+      const [first] = t.slots as [string];
+      await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
+      const [inv] = await invoices(t, linh);
+      const id = (inv as Invoice & { invoiceId: string }).invoiceId;
+      expect(inv?.totalCents).toBe(12_500);
+      const pay = (user: string, kind: string, entryId: string, amountCents: number, more = {}) =>
+        t.send(user, 'POST', `/admin/students/linh/invoices/${id}/${kind}`, {
+          entryId,
+          amountCents,
+          method: 'cash',
+          note: 'at the court',
+          ...more,
+        });
+
+      // Staff take $40 cash; a double tap records it once.
+      const first40 = await pay(staff, 'payments', 'entry-0001', 4000);
+      expect(first40.status).toBe(201);
+      expect(await first40.json()).toMatchObject({ status: 'part_paid', paidCents: 4000 });
+      const again = await pay(staff, 'payments', 'entry-0001', 4000);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ paidCents: 4000 });
+
+      // The rest by bank transfer settles it, a cent too many overpays it.
+      const rest = await pay(owner, 'payments', 'entry-0002', 8500, { method: 'bank_transfer' });
+      expect(await rest.json()).toMatchObject({ status: 'paid', paidCents: 12_500 });
+      expect(await (await pay(owner, 'payments', 'entry-0003', 1)).json()).toMatchObject({
+        status: 'overpaid',
+      });
+
+      // Only the coach refunds, and never more than was paid.
+      expect((await pay(staff, 'refunds', 'entry-0004', 1)).status).toBe(403);
+      const tooMuch = await pay(owner, 'refunds', 'entry-0004', 12_502);
+      expect(await tooMuch.json()).toEqual({ error: 'more-than-paid' });
+      expect(await (await pay(owner, 'refunds', 'entry-0005', 2501)).json()).toMatchObject({
+        status: 'part_paid',
+        paidCents: 10_000,
+      });
+
+      // Students can't record money, and a cancel leaves an invoice with money on it alone.
+      expect((await pay(linh, 'payments', 'entry-0006', 100)).status).toBe(403);
+      await t.cancel(linh, first);
+      const mine = (await invoices(t, linh))[0] as Invoice & {
+        paidCents: number;
+        entries: object[];
+      };
+      expect(mine).toMatchObject({ status: 'part_paid', totalCents: 12_500, paidCents: 10_000 });
+      // The student sees each entry, without the coach's notes or who recorded it.
+      expect(mine.entries).toEqual([
+        {
+          entryId: 'entry-0001',
+          amountCents: 4000,
+          method: 'cash',
+          recordedAt: expect.any(String),
+        },
+        expect.objectContaining({ entryId: 'entry-0002', method: 'bank_transfer' }),
+        expect.objectContaining({ entryId: 'entry-0003' }),
+        expect.objectContaining({ entryId: 'entry-0005', amountCents: -2501 }),
+      ]);
+
+      const view = await t.send(staff, 'GET', '/admin/students/linh/invoices');
+      expect(await view.json()).toMatchObject({
+        student: { userId: 'linh', email: 'linh@example.com' },
+        invoices: [
+          {
+            invoiceId: id,
+            entries: expect.arrayContaining([
+              expect.objectContaining({
+                note: 'at the court',
+                recordedBy: 'alex',
+                recordedByName: expect.any(String),
+              }),
+            ]),
+          },
+        ],
+      });
+      expect((await t.send(linh, 'GET', '/admin/students/linh/invoices')).status).toBe(403);
+      expect((await t.send(staff, 'GET', '/admin/students/nobody/invoices')).status).toBe(404);
+    });
+
+    it('refuses a payment that is malformed, for no invoice, or on a void one', async () => {
+      const t = await setup();
+      const linh = person('linh');
+      const [first] = t.slots as [string];
+      await t.book(linh, first);
+      const [inv] = await invoices(t, linh);
+      const url = `/admin/students/linh/invoices/${(inv as Invoice & { invoiceId: string }).invoiceId}/payments`;
+      const form = { entryId: 'entry-0001', amountCents: 2500, method: 'cash' };
+      const bad = await t.send(owner, 'POST', url, { ...form, amountCents: 25.5, method: 'card' });
+      expect(await bad.json()).toEqual({ error: 'invalid', fields: ['amountCents', 'method'] });
+      const elsewhere = '/admin/students/sam/invoices/nope/payments';
+      expect((await t.send(owner, 'POST', elsewhere, form)).status).toBe(404);
+      await t.cancel(linh, first);
+      const onVoid = await t.send(owner, 'POST', url, form);
+      expect(onVoid.status).toBe(409);
+      expect(await onVoid.json()).toEqual({ error: 'void' });
+    });
+
     it('sells a class priced per term by the whole term only, once', async () => {
       const t = await setup(5);
       await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {

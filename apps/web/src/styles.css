@@ -258,8 +258,11 @@ a.rc-button {
   margin: 0;
 }
 /* An invoice line: what it's for on the left, the amount on the right. */
+.rc-line,
 .rc-list > li.rc-line {
+  display: flex;
   flex-direction: row;
   justify-content: space-between;
   align-items: baseline;
+  gap: calc(var(--rc-space-unit, 4px) * 3);
 }

@@ -15,6 +15,7 @@ import {
   parseBookingRules,
   parseClassEdit,
   parseClassTemplate,
+  parseLedgerForm,
   parseOnboarding,
   parsePaymentDetails,
   parseSessionTime,
@@ -31,7 +32,7 @@ import {
   ThemeValidationError,
   themeStylesheet,
 } from '@racket-club/plugin-sdk';
-import { Hono, type MiddlewareHandler } from 'hono';
+import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
 import type { BookingStore, InvoiceDraft, PromotionInvoice } from './booking-store';
 import { MAX_SEATS } from './data/bookings';
@@ -64,8 +65,10 @@ export interface AppDeps {
   tenantOf?: (host: string | undefined) => string;
 }
 
+type AppEnv = { Variables: AuthVariables & { tenantId: string } };
+
 export function createApp(deps: AppDeps) {
-  const app = new Hono<{ Variables: AuthVariables & { tenantId: string } }>().basePath('/api');
+  const app = new Hono<AppEnv>().basePath('/api');
   const tenantOf = deps.tenantOf ?? (() => 'default');
 
   app.use('*', async (c, next) => {
@@ -386,12 +389,14 @@ export function createApp(deps: AppDeps) {
     return c.json({ error: result.reason }, 404);
   });
 
-  // The student's own invoices only: the user id comes from the token.
-  /** The student's own invoices, with whether each is overdue and the zone to show dates in. */
-  async function myInvoices(c: { get: (k: 'tenantId' | 'user') => unknown }) {
-    const tenantId = c.get('tenantId') as string;
-    const [invoices, branding] = await Promise.all([
-      deps.bookings.invoicesOf(tenantId, (c.get('user') as AuthUser).id),
+  /**
+   * A user's invoices, each with its payments and refunds, whether it is overdue, and the zone
+   * to show dates in.
+   */
+  async function invoicesFor(tenantId: string, userId: string) {
+    const [invoices, ledger, branding] = await Promise.all([
+      deps.bookings.invoicesOf(tenantId, userId),
+      deps.bookings.ledgerOf(tenantId, userId),
       deps.settings.getBranding(tenantId),
     ]);
     const { timezone } = resolveBranding(branding, deps.env);
@@ -400,8 +405,17 @@ export function createApp(deps: AppDeps) {
       ...i,
       overdue: isPastDue(i.status, i.dueAt, now),
       timeZone: timezone,
+      entries: ledger.filter((e) => e.invoiceId === i.invoiceId).map(({ invoiceId: _, ...e }) => e),
     }));
   }
+
+  // The student's own invoices only: the user id comes from the token. Notes and who recorded
+  // an entry are for the coach and staff.
+  const myInvoices = async (c: Context<AppEnv>) =>
+    (await invoicesFor(c.get('tenantId'), (c.get('user') as AuthUser).id)).map((i) => ({
+      ...i,
+      entries: i.entries.map(({ note: _n, recordedBy: _b, ...e }) => e),
+    }));
 
   app.get('/me/invoices', signedIn, async (c) => c.json(await myInvoices(c)));
 
@@ -489,6 +503,65 @@ export function createApp(deps: AppDeps) {
     await deps.settings.savePaymentDetails(c.get('tenantId'), parsed.value);
     return c.json(parsed.value);
   });
+
+  // ---- Admin: a student's invoices, payments and refunds -----------------------------
+
+  app.get('/admin/students/:userId/invoices', coachOrStaff, async (c) => {
+    const tenantId = c.get('tenantId');
+    const userId = c.req.param('userId');
+    const [student] = await deps.users.getMany(tenantId, [userId]);
+    if (!student) return c.json({ error: 'not-found' }, 404);
+    const invoices = await invoicesFor(tenantId, userId);
+    // Who recorded each entry, by name: the coach or one of the staff.
+    const ids = [...new Set(invoices.flatMap((i) => i.entries.map((e) => e.recordedBy)))];
+    const names = new Map((await deps.users.getMany(tenantId, ids)).map((u) => [u.userId, u.name]));
+    return c.json({
+      student: { userId, name: student.name, email: student.email },
+      invoices: invoices.map((i) => ({
+        ...i,
+        entries: i.entries.map((e) => ({
+          ...e,
+          recordedByName: names.get(e.recordedBy) ?? e.recordedBy,
+        })),
+      })),
+    });
+  });
+
+  /**
+   * Record money received (cents > 0) or paid back (a refund, cents < 0). The client picks the
+   * entry id, so a double tap or a resend after a dropped connection records it once.
+   */
+  const ledgerRoute = (sign: 1 | -1) => async (c: Context<AppEnv>) => {
+    const parsed = parseLedgerForm(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') {
+      return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    }
+    const { entryId, amountCents, method, note } = parsed.value;
+    const result = await deps.bookings.recordLedgerEntry(
+      c.get('tenantId'),
+      c.req.param('userId') as string,
+      {
+        invoiceId: c.req.param('invoiceId') as string,
+        entryId,
+        amountCents: sign * amountCents,
+        method,
+        note,
+        recordedBy: (c.get('user') as AuthUser).id,
+        recordedAt: clock.now().toISOString(),
+      },
+    );
+    if (result.kind === 'not-found') return c.json({ error: 'not-found' }, 404);
+    if (result.kind === 'rejected') return c.json({ error: result.reason }, 409);
+    return c.json(result.invoice, result.kind === 'recorded' ? 201 : 200);
+  };
+
+  // Staff take cash at the court; only the coach gives money back.
+  app.post('/admin/students/:userId/invoices/:invoiceId/payments', coachOrStaff, ledgerRoute(1));
+  app.post(
+    '/admin/students/:userId/invoices/:invoiceId/refunds',
+    requireRole('owner'),
+    ledgerRoute(-1),
+  );
 
   app.post('/admin/students/:userId/approve', coachOrStaff, async (c) => {
     const approved = await deps.users.approve(
@@ -828,7 +901,7 @@ export function createApp(deps: AppDeps) {
   // signed-in user.
   for (const plugin of deps.plugins) {
     if (!plugin.routes) continue;
-    const sub = new Hono<{ Variables: AuthVariables & { tenantId: string } }>();
+    const sub = new Hono<AppEnv>();
     sub.use('*', plugin.routeRoles ? requireRole(...plugin.routeRoles) : signedIn);
     sub.use('*', async (c, next) => {
       const active = await deps.settings.getActivePlugins(c.get('tenantId'));
