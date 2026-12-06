@@ -628,6 +628,81 @@ describe('booking', () => {
     expect((await bad.json()) as unknown).toMatchObject({ error: 'invalid' });
   });
 
+  describe('invoices', () => {
+    type Invoice = {
+      reference: string;
+      status: string;
+      totalCents: number;
+      dueAt: string;
+      lines: Array<{ description: string }>;
+    };
+    const invoices = async (t: Awaited<ReturnType<typeof setup>>, user: string) =>
+      (await (await t.send(user, 'GET', '/me/invoices')).json()) as Invoice[];
+
+    it('raises an invoice with each booking, and takes a cancelled session off it', async () => {
+      const t = await setup();
+      const linh = person('linh');
+      const [first] = t.slots as [string];
+      await t.book(linh, first);
+      t.clock.advance(60_000);
+      const whole = await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
+      expect(await whole.json()).toMatchObject({
+        invoice: { reference: expect.stringMatching(/^RC-\d{4}$/) },
+      });
+      const [term, single] = await invoices(t, linh);
+      expect(single).toMatchObject({ status: 'unpaid', totalCents: 2500, dueAt: first });
+      expect(term?.totalCents).toBe(4 * 2500);
+      expect(term?.lines).toHaveLength(4);
+      expect(term?.reference).not.toBe(single?.reference);
+
+      await t.cancel(linh, first);
+      expect((await invoices(t, linh)).map((i) => i.status)).toEqual(['unpaid', 'void']);
+      expect(await invoices(t, person('sam'))).toEqual([]);
+    });
+
+    it('sells a class priced per term by the whole term only, once', async () => {
+      const t = await setup(5);
+      await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {
+        price: { cents: 9000, per: 'term' },
+      });
+      const linh = person('linh');
+      const [first] = t.slots as [string];
+      expect((await t.sessions(linh))[0]).toMatchObject({ termOnly: true });
+      expect(await (await t.book(linh, first)).json()).toEqual({ error: 'term-only' });
+      const join = await t.send(linh, 'POST', '/waitlist', { classId: t.classId, slot: first });
+      expect(await join.json()).toEqual({ error: 'term-only' });
+
+      expect((await t.send(linh, 'POST', '/bookings/term', { classId: t.classId })).status).toBe(
+        201,
+      );
+      expect(await invoices(t, linh)).toMatchObject([
+        { totalCents: 9000, lines: [{ description: 'Beginners, whole term' }] },
+      ]);
+      // Cancelling one session leaves a term invoice as it is, and the term can't be bought twice.
+      await t.cancel(linh, first);
+      const again = await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
+      expect(await again.json()).toEqual({ error: 'already-booked' });
+      expect(await invoices(t, linh)).toMatchObject([{ status: 'unpaid', totalCents: 9000 }]);
+    });
+
+    it('bills the student who gets a seat from the waitlist, and nothing for a free class', async () => {
+      const t = await setup(1);
+      const [first, second] = t.slots as [string, string];
+      await t.book(person('sam'), first);
+      await t.send(person('linh'), 'POST', '/waitlist', { classId: t.classId, slot: first });
+      await t.cancel(person('sam'), first);
+      expect(await invoices(t, person('linh'))).toMatchObject([
+        { status: 'unpaid', totalCents: 2500, dueAt: first },
+      ]);
+
+      await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {
+        price: { cents: 0, per: 'session' },
+      });
+      expect((await t.book(person('an'), second)).status).toBe(201);
+      expect(await invoices(t, person('an'))).toEqual([]);
+    });
+  });
+
   describe('roster and attendance', () => {
     it('lets coach and staff tick attendance; a replayed or older tick changes nothing', async () => {
       const t = await setup();

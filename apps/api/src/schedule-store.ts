@@ -5,11 +5,19 @@ import {
   type GeneratedSession,
   type PricePer,
   parseLocalDate,
+  removeSessionLine,
   type SkillLevel,
 } from '@racket-club/core';
-import type { BookingRecord, BookingStore } from './booking-store';
+import type {
+  BookingRecord,
+  BookingStore,
+  InvoiceDraft,
+  InvoiceRecord,
+  PromotionInvoice,
+} from './booking-store';
 import { MAX_SEATS } from './data/bookings';
 import { sessionIdOf } from './data/entities';
+import { drawReference } from './data/invoices';
 
 /** A class as the admin console sees it: the template, in the coach's wall-clock time. */
 export interface ClassRecord {
@@ -170,6 +178,25 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
   const bookings = new Map<string, Map<string, BookingRecord>>();
   // tenant#sessionId#userId -> when the saved attendance tick was made
   const attendanceAt = new Map<string, string>();
+  // tenant#userId -> invoices; tenant#sessionId#userId -> the invoice that booking raised
+  const invoices = new Map<string, InvoiceRecord[]>();
+  const invoiceOfBooking = new Map<string, string>();
+  const references = new Set<string>();
+  /** Raise an invoice as the DynamoDB store does: a fresh reference, never reused. */
+  const raise = (tenantId: string, userId: string, draft: InvoiceDraft, now: string) => {
+    let reference = '';
+    for (let attempt = 1; !reference || references.has(`${tenantId}#${reference}`); attempt++) {
+      reference = drawReference(draft.referencePrefix, attempt);
+    }
+    references.add(`${tenantId}#${reference}`);
+    const k = `${tenantId}#${userId}`;
+    const { referencePrefix: _, ...rest } = draft;
+    invoices.set(k, [
+      ...(invoices.get(k) ?? []),
+      { ...rest, reference, userId, status: 'unpaid', createdAt: now },
+    ]);
+    return { invoiceId: draft.invoiceId, reference };
+  };
   // tenant#sessionId -> userId -> joinedAt
   const waitlists = new Map<string, Map<string, string>>();
   const key = (tenantId: string, classId: string) => `${tenantId}#${classId}`;
@@ -191,7 +218,12 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       .sort(([u1, j1], [u2, j2]) => j1.localeCompare(j2) || u1.localeCompare(u2))
       .map(([userId]) => userId);
   /** Book the first student waiting into `s`; the caller has made room. */
-  const promoteFirst = (tenantId: string, s: SessionRecord, now: string) => {
+  const promoteFirst = (
+    tenantId: string,
+    s: SessionRecord,
+    now: string,
+    promotionInvoice?: PromotionInvoice,
+  ) => {
     const queue = queueOf(tenantId, s);
     const roster = rosterOf(tenantId, s);
     for (const userId of inOrder(queue)) {
@@ -212,6 +244,11 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         attended: null,
         createdAt: now,
       });
+      const draft = promotionInvoice?.(userId);
+      if (draft) {
+        raise(tenantId, userId, draft, now);
+        invoiceOfBooking.set(`${tenantId}#${s.sessionId}#${userId}`, draft.invoiceId);
+      }
       return { userId, bookingId };
     }
     return null;
@@ -311,7 +348,7 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       return { kind: 'added', session: structuredClone(session) };
     },
 
-    async book(tenantId, userId, seats, createdAt) {
+    async book(tenantId, userId, seats, createdAt, invoice) {
       if (seats.length === 0 || seats.length > MAX_SEATS) {
         throw new Error(`A booking takes 1 to ${MAX_SEATS} seats, not ${seats.length}`);
       }
@@ -341,17 +378,29 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
             attended: null,
             createdAt,
           });
+          if (invoice) {
+            invoiceOfBooking.set(`${tenantId}#${s.sessionId}#${userId}`, invoice.invoiceId);
+          }
           return { sessionId: s.sessionId, bookingId: seat.bookingId };
         }),
+        invoice: invoice ? raise(tenantId, userId, invoice, createdAt) : null,
       };
     },
-    async cancel(tenantId, userId, classId, slot, now) {
+    async cancel(tenantId, userId, classId, slot, now, promotionInvoice) {
       const s = find(tenantId, classId, slot);
       const booking = s && rosterOf(tenantId, s).get(userId);
       if (!s || !booking) return { kind: 'rejected', reason: 'not-booked' };
       if (booking.sessionCancelled) return { kind: 'rejected', reason: 'session-cancelled' };
       rosterOf(tenantId, s).delete(userId);
-      const promoted = promoteFirst(tenantId, s, now);
+      const invoiceId = invoiceOfBooking.get(`${tenantId}#${s.sessionId}#${userId}`);
+      const inv = invoices.get(`${tenantId}#${userId}`)?.find((i) => i.invoiceId === invoiceId);
+      const removal = inv ? removeSessionLine(inv, s.sessionId) : { kind: 'unchanged' as const };
+      if (inv && removal.kind === 'void') inv.status = 'void';
+      if (inv && removal.kind === 'updated') {
+        inv.lines = removal.lines;
+        inv.totalCents = removal.total.cents;
+      }
+      const promoted = promoteFirst(tenantId, s, now, promotionInvoice);
       if (!promoted) s.booked -= 1;
       return { kind: 'cancelled', bookingId: booking.bookingId, promoted };
     },
@@ -386,16 +435,21 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
           }),
         );
     },
-    async fillFromWaitlist(tenantId, classId, slot, now) {
+    async fillFromWaitlist(tenantId, classId, slot, now, promotionInvoice) {
       const s = find(tenantId, classId, slot);
       const promoted: Array<{ userId: string; bookingId: string }> = [];
       while (s && !s.cancelled && s.booked < s.capacity) {
-        const next = promoteFirst(tenantId, s, now);
+        const next = promoteFirst(tenantId, s, now, promotionInvoice);
         if (!next) break;
         s.booked += 1;
         promoted.push(next);
       }
       return promoted;
+    },
+    async invoicesOf(tenantId, userId) {
+      return structuredClone(invoices.get(`${tenantId}#${userId}`) ?? []).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      );
     },
     async roster(tenantId, classId, slot) {
       const s = find(tenantId, classId, slot);

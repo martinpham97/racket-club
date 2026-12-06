@@ -198,6 +198,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         venue: { type: 'string' },
         /** Set when the coach cancels the session; the booking is kept for invoices. */
         sessionCancelled: { type: 'boolean', required: true, default: false },
+        /** The invoice this booking raised (none for a free class). */
+        invoiceId: { type: 'string' },
         /** A seat given from the waitlist (the stream adds booking.promoted). */
         fromWaitlist: { type: 'boolean' },
         /** Ticked present (true) or absent (false) by the coach; unset until then. */
@@ -249,6 +251,26 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
+  /** Claims an invoice reference, so no two invoices share one (created with the invoice). */
+  const invoiceRef = new Entity(
+    {
+      model: { entity: 'invoiceRef', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        reference: { type: 'string', required: true, readOnly: true },
+        invoiceId: { type: 'string', required: true, readOnly: true },
+        userId: { type: 'string', required: true, readOnly: true },
+      },
+      indexes: {
+        byReference: {
+          pk: key('pk', 'T#${tenantId}#INVREF#${reference}', ['tenantId', 'reference']),
+          sk: key('sk', 'REF', []),
+        },
+      },
+    },
+    config,
+  );
+
   const invoice = new Entity(
     {
       model: { entity: 'invoice', version: '1', service: SERVICE },
@@ -280,6 +302,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
           required: true,
           default: 'unpaid',
         },
+        /** Bumped by every change, so a change made from a stale read fails its condition. */
+        version: { type: 'number', required: true, default: 0 },
         createdAt: { type: 'string', required: true, readOnly: true },
       },
       indexes: {
@@ -297,7 +321,10 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
-  return new Service({ settings, user, class: klass, session, booking, waitlist, invoice }, config);
+  return new Service(
+    { settings, user, class: klass, session, booking, waitlist, invoice, invoiceRef },
+    config,
+  );
 }
 
 export type DataService = ReturnType<typeof createEntities>;

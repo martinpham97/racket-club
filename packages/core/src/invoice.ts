@@ -1,4 +1,6 @@
 import { type Money, money } from './money';
+import { formatLocalDate } from './schedule';
+import { toLocal } from './time';
 
 export type PaymentMethod =
   | 'cash'
@@ -82,4 +84,124 @@ export function recordPayment(inv: Invoice, entry: PaymentEntry): Invoice {
 /** Short, unambiguous reference for bank transfers: prefix + 4 digits. */
 export function makeReference(prefix: string, seq: number): string {
   return `${prefix.toUpperCase()}-${String(seq % 10_000).padStart(4, '0')}`;
+}
+
+/** What an invoice needs to know about the class a booking is for. */
+export interface InvoiceClass {
+  classId: string;
+  name: { en: string };
+  price: { cents: number; currency: string; per: 'session' | 'term' };
+  timeZone: string;
+}
+
+/** A session being booked; its id is the line's source, its start sets the due date. */
+export interface InvoiceSession {
+  sessionId: string;
+  startsAt: string;
+}
+
+/** The invoice one booking raises: its lines, total and due date. */
+export interface BookingInvoice {
+  lines: InvoiceLine[];
+  total: Money;
+  /** The first session's start: students pay before they play. */
+  dueAt: string;
+}
+
+export type BookingKind = 'single' | 'term';
+
+/**
+ * Whether a class may be booked this way. A class priced per term is only sold as a whole
+ * term (no pro rata), so it can't be booked or waitlisted one session at a time.
+ */
+export function checkBookingKind(
+  cls: Pick<InvoiceClass, 'price'>,
+  kind: BookingKind,
+): { kind: 'allowed' } | { kind: 'rejected'; reason: 'term-only' } {
+  return cls.price.per === 'term' && kind === 'single'
+    ? { kind: 'rejected', reason: 'term-only' }
+    : { kind: 'allowed' };
+}
+
+/**
+ * The invoice for booking `sessions` of a class. A class priced per session gets one line per
+ * session (so a cancelled one can come off); a whole term of a class priced per term is one
+ * line at the term price, whatever is left of the term.
+ */
+export function bookingInvoice(
+  cls: InvoiceClass,
+  sessions: InvoiceSession[],
+  kind: BookingKind,
+): BookingInvoice {
+  const first = [...sessions].sort((a, b) => a.startsAt.localeCompare(b.startsAt))[0];
+  if (!first) throw new Error('An invoice needs at least one session');
+  if (checkBookingKind(cls, kind).kind === 'rejected') {
+    throw new Error(`${cls.classId} is sold by the term only`);
+  }
+  const { currency } = cls.price;
+  const lines: InvoiceLine[] =
+    cls.price.per === 'term'
+      ? [
+          {
+            description: `${cls.name.en}, whole term`,
+            amount: money(cls.price.cents, currency),
+            source: { kind: 'term', ref: cls.classId },
+          },
+        ]
+      : sessions.map((s) => {
+          const day = toLocal(new Date(s.startsAt), cls.timeZone);
+          return {
+            description: `${cls.name.en}, ${formatLocalDate(day)}`,
+            amount: money(cls.price.cents, currency),
+            source: { kind: 'session', ref: s.sessionId },
+          };
+        });
+  const total = money(
+    lines.reduce((sum, l) => sum + l.amount.cents, 0),
+    currency,
+  );
+  return { lines, total, dueAt: first.startsAt };
+}
+
+/**
+ * The letters before the number in a reference: the app name's initials ("Racket Club" gives
+ * RC), so students recognise it on their bank statement. Letters A to Z only.
+ */
+export function referencePrefix(appName: string): string {
+  const initials = appName
+    .normalize('NFD')
+    .replace(/[^A-Za-z\s]/g, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0]?.toUpperCase())
+    .join('')
+    .slice(0, 3);
+  return initials.length >= 2 ? initials : 'RC';
+}
+
+export type LineRemoval =
+  | { kind: 'unchanged' }
+  | { kind: 'updated'; lines: InvoiceLine[]; total: Money }
+  | { kind: 'void' };
+
+/**
+ * What a cancelled session does to its unpaid invoice: its line comes off, and an invoice with
+ * nothing left is voided. A whole-term line stays (a term is not sold by the session), and so
+ * does anything on an invoice with money paid against it: that becomes credit instead.
+ */
+export function removeSessionLine(
+  inv: { lines: InvoiceLine[]; currency: string; status: InvoiceStatus },
+  sessionId: string,
+): LineRemoval {
+  if (inv.status !== 'unpaid') return { kind: 'unchanged' };
+  const lines = inv.lines.filter(
+    (l) => !(l.source.kind === 'session' && l.source.ref === sessionId),
+  );
+  if (lines.length === inv.lines.length) return { kind: 'unchanged' };
+  if (lines.length === 0) return { kind: 'void' };
+  const total = money(
+    lines.reduce((sum, l) => sum + l.amount.cents, 0),
+    inv.currency,
+  );
+  return { kind: 'updated', lines, total };
 }

@@ -1,4 +1,4 @@
-import type { AttendanceTick } from '@racket-club/core';
+import type { AttendanceTick, InvoiceLine, InvoiceStatus } from '@racket-club/core';
 import type {
   BookSeatsResult,
   CancelOwnResult,
@@ -34,6 +34,37 @@ export interface BookingRecord {
   createdAt: string;
 }
 
+/**
+ * An invoice to raise with a booking, in the same write: no booking without its invoice. The
+ * reference is drawn when it is written (prefix plus random digits, checked unique).
+ */
+export interface InvoiceDraft {
+  invoiceId: string;
+  coachId: string;
+  /** Letters before the number, from the app name (core referencePrefix). */
+  referencePrefix: string;
+  currency: string;
+  lines: InvoiceLine[];
+  totalCents: number;
+  dueAt: string;
+}
+
+/** Builds the invoice for a student promoted from the waitlist; null for a free class. */
+export type PromotionInvoice = (userId: string) => InvoiceDraft | null;
+
+export interface InvoiceRecord {
+  invoiceId: string;
+  reference: string;
+  userId: string;
+  coachId: string;
+  currency: string;
+  lines: InvoiceLine[];
+  totalCents: number;
+  dueAt: string;
+  status: InvoiceStatus;
+  createdAt: string;
+}
+
 /** What happened to one attendance tick. */
 export interface TickOutcome {
   userId: string;
@@ -49,6 +80,7 @@ export interface BookingStore {
     userId: string,
     seats: Seat[],
     createdAt: string,
+    invoice: InvoiceDraft | null,
   ): Promise<BookSeatsResult>;
   /**
    * Give a seat back; the caller has checked the cut-off. If anyone is waiting, the first of
@@ -60,6 +92,7 @@ export interface BookingStore {
     classId: string,
     slot: string,
     now: string,
+    promotionInvoice: PromotionInvoice,
   ): Promise<CancelOwnResult>;
   /** Wait for a seat in a full session. */
   joinWaitlist(
@@ -83,7 +116,10 @@ export interface BookingStore {
     classId: string,
     slot: string,
     now: string,
+    promotionInvoice: PromotionInvoice,
   ): Promise<Array<{ userId: string; bookingId: string }>>;
+  /** The user's invoices, newest first. */
+  invoicesOf(tenantId: string, userId: string): Promise<InvoiceRecord[]>;
   /** The user's own bookings, in start order. */
   bookingsOf(tenantId: string, userId: string): Promise<BookingRecord[]>;
   /** Everyone booked into one session. */
