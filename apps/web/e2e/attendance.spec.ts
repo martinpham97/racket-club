@@ -33,7 +33,10 @@ test('the coach ticks attendance offline, goes back online, and each tick is sav
   await page.goto(`/admin/schedule/${cls.classId}`);
   await page.getByTestId('session').first().getByRole('link', { name: 'Roster' }).click();
   const roster = page.getByTestId('roster');
-  await expect(roster.getByTestId('roster-student')).toHaveText(['Anh Le', 'Minh Tran']);
+  await expect(roster.getByTestId('roster-student').locator('label')).toHaveText([
+    'Anh Le',
+    'Minh Tran',
+  ]);
   await expect(roster).toContainText('0 of 2 here');
   await expect(roster.getByRole('status')).toHaveText('All ticks saved.');
 

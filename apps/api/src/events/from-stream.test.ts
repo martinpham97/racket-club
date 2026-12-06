@@ -117,6 +117,43 @@ describe('domainEventsFrom', () => {
     });
   });
 
+  it('turns the payment that settles an invoice into payment.marked_paid, once per invoice', () => {
+    const unpaid = {
+      __edb_e__: 'invoice',
+      tenantId: 't',
+      invoiceId: 'i1',
+      userId: 'u2',
+      totalCents: 2500,
+      paidCents: 1000,
+      status: 'part_paid',
+      dueAt: '2026-12-07T07:00:00.000Z',
+    };
+    const paid = (paidAt: string) => ({ ...unpaid, status: 'paid', paidCents: 2500, paidAt });
+    expect(
+      domainEventsFrom(record('MODIFY', { old: unpaid, new: paid('2026-12-07T07:00:00.000Z') })),
+    ).toEqual([
+      {
+        id: 'i1#paid',
+        name: 'payment.marked_paid',
+        tenantId: 't',
+        occurredAt: expect.any(String),
+        payload: { invoiceId: 'i1', userId: 'u2', amountCents: 2500, onTime: true },
+      },
+    ]);
+    const late = domainEventsFrom(
+      record('MODIFY', { old: unpaid, new: paid('2026-12-08T01:00:00.000Z') }),
+    );
+    expect(late[0]?.payload).toMatchObject({ onTime: false });
+    // A part payment, or another change to an invoice already paid, is no such event.
+    expect(
+      domainEventsFrom(record('MODIFY', { old: { ...unpaid, paidCents: 0 }, new: unpaid })),
+    ).toEqual([]);
+    const settled = paid('2026-12-07T07:00:00.000Z');
+    expect(
+      domainEventsFrom(record('MODIFY', { old: settled, new: { ...settled, status: 'overpaid' } })),
+    ).toEqual([]);
+  });
+
   it('turns each booking in a cancelled session into session.cancelled', () => {
     const at = { ...booking, startsAt: '2026-12-07T07:00:00.000Z', sessionCancelled: false };
     const events = domainEventsFrom(

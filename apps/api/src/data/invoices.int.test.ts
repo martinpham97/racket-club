@@ -243,3 +243,80 @@ describe('invoices raised with bookings', () => {
     ]);
   });
 });
+
+describe('the payments ledger', () => {
+  const entry = (entryId: string, invoiceId: string, amountCents: number) => ({
+    invoiceId,
+    entryId,
+    amountCents,
+    method: 'cash' as const,
+    note: null,
+    recordedBy: 'coach',
+    recordedAt: now,
+  });
+  async function invoiceFor(userId: string) {
+    const c = await classWith(5);
+    await c.book(userId, c.sessions.slice(0, 2));
+    const [inv] = await bookings.invoicesOf(c.tenantId, userId);
+    return { tenantId: c.tenantId, invoiceId: inv?.invoiceId as string };
+  }
+
+  it('records a resent entry once, even when both copies race', async () => {
+    const { tenantId, invoiceId } = await invoiceFor('linh');
+    const results = await Promise.all(
+      [1, 2, 3].map(() =>
+        bookings.recordLedgerEntry(tenantId, 'linh', entry('e-1', invoiceId, 2000)),
+      ),
+    );
+    expect(results.map((r) => r.kind).sort()).toEqual(['recorded', 'replayed', 'replayed']);
+    expect(await bookings.ledgerOf(tenantId, 'linh')).toHaveLength(1);
+    expect((await bookings.invoicesOf(tenantId, 'linh'))[0]).toMatchObject({
+      status: 'part_paid',
+      paidCents: 2000,
+    });
+  });
+
+  it('counts every payment made at the same time', async () => {
+    const { tenantId, invoiceId } = await invoiceFor('linh');
+    await Promise.all(
+      ['a', 'b', 'c', 'd', 'e'].map((id) =>
+        bookings.recordLedgerEntry(tenantId, 'linh', entry(`e-${id}`, invoiceId, 1000)),
+      ),
+    );
+    expect((await bookings.invoicesOf(tenantId, 'linh'))[0]).toMatchObject({
+      status: 'paid',
+      paidCents: 5000,
+      paidAt: now,
+    });
+    expect(await bookings.ledgerOf(tenantId, 'linh')).toHaveLength(5);
+  });
+
+  it('keeps refunds in the ledger and takes the invoice back below paid', async () => {
+    const { tenantId, invoiceId } = await invoiceFor('linh');
+    await bookings.recordLedgerEntry(tenantId, 'linh', entry('e-1', invoiceId, 5000));
+    const refunded = await bookings.recordLedgerEntry(tenantId, 'linh', {
+      ...entry('e-2', invoiceId, -1500),
+      method: 'bank_transfer',
+      note: 'one session missed',
+    });
+    expect(refunded).toMatchObject({
+      kind: 'recorded',
+      invoice: { status: 'part_paid', paidCents: 3500, paidAt: null },
+    });
+    expect(
+      await bookings.recordLedgerEntry(tenantId, 'linh', entry('e-3', invoiceId, -3501)),
+    ).toEqual({
+      kind: 'rejected',
+      reason: 'more-than-paid',
+    });
+    expect((await bookings.ledgerOf(tenantId, 'linh')).map((e) => [e.amountCents, e.note])).toEqual(
+      [
+        [5000, null],
+        [-1500, 'one session missed'],
+      ],
+    );
+    expect(await bookings.recordLedgerEntry(tenantId, 'sam', entry('e-4', invoiceId, 100))).toEqual(
+      { kind: 'not-found' },
+    );
+  });
+});

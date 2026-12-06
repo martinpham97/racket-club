@@ -86,6 +86,25 @@ export function domainEventsFrom(record: StreamRecord): CoreEvent[] {
       ];
     }
   }
+  // The coach recorded the payment that settled the invoice.
+  if (record.eventName === 'MODIFY' && before && after && entity === 'invoice') {
+    const settled = (i: Item) => i.status === 'paid' || i.status === 'overpaid';
+    if (!settled(after) || settled(before)) return [];
+    return [
+      {
+        ...base,
+        // Keyed by the invoice: paid, refunded and paid again is one payment to reward.
+        id: `${str(after, 'invoiceId')}#paid`,
+        name: 'payment.marked_paid',
+        payload: {
+          invoiceId: str(after, 'invoiceId'),
+          userId: str(after, 'userId'),
+          amountCents: Number(after.paidCents ?? 0),
+          onTime: str(after, 'paidAt') <= str(after, 'dueAt'),
+        },
+      },
+    ];
+  }
   // The coach cancelled, moved or re-sited the session (each booking changes in the same write),
   // or ticked the student present.
   if (record.eventName === 'MODIFY' && before && after && entity === 'booking') {

@@ -132,7 +132,7 @@ export function Roster() {
           </p>
           <ul className="rc-list">
             {view.students.map((s) => (
-              <li key={s.userId} data-testid="roster-student">
+              <li key={s.userId} data-testid="roster-student" className="rc-line">
                 <label className="rc-tick">
                   <input
                     type="checkbox"
@@ -142,6 +142,13 @@ export function Roster() {
                   />
                   <span>{s.name}</span>
                 </label>
+                {/* Kept apart from the tick, so a thumb on the name never opens payments. */}
+                <Link
+                  to={`/admin/students/${s.userId}/payments`}
+                  aria-label={`${t('payments.admin.open')}: ${s.name}`}
+                >
+                  {t('payments.admin.open')}
+                </Link>
               </li>
             ))}
           </ul>

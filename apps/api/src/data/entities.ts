@@ -303,6 +303,10 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
           required: true,
           default: 'unpaid',
         },
+        /** Paid net of refunds: the sum of the invoice's ledger entries, kept with each one. */
+        paidCents: { type: 'number', required: true, default: 0 },
+        /** When it became paid in full (cleared if a refund takes it back below). */
+        paidAt: { type: 'string' },
         /** Bumped by every change, so a change made from a stale read fails its condition. */
         version: { type: 'number', required: true, default: 0 },
         createdAt: { type: 'string', required: true, readOnly: true },
@@ -322,8 +326,40 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
+  /**
+   * The payments ledger: append-only, one item per payment (positive cents) or refund
+   * (negative), created on condition it doesn't exist, so a resent entry changes nothing.
+   */
+  const ledgerEntry = new Entity(
+    {
+      model: { entity: 'ledgerEntry', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        userId: { type: 'string', required: true, readOnly: true },
+        invoiceId: { type: 'string', required: true, readOnly: true },
+        entryId: { type: 'string', required: true, readOnly: true },
+        amountCents: { type: 'number', required: true, readOnly: true },
+        method: {
+          type: ['cash', 'payid', 'bank_transfer', 'other'] as const,
+          required: true,
+          readOnly: true,
+        },
+        note: { type: 'string', readOnly: true },
+        recordedBy: { type: 'string', required: true, readOnly: true },
+        recordedAt: { type: 'string', required: true, readOnly: true },
+      },
+      indexes: {
+        byUser: {
+          pk: key('pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          sk: key('sk', 'PAY#${invoiceId}#${entryId}', ['invoiceId', 'entryId']),
+        },
+      },
+    },
+    config,
+  );
+
   return new Service(
-    { settings, user, class: klass, session, booking, waitlist, invoice, invoiceRef },
+    { settings, user, class: klass, session, booking, waitlist, invoice, invoiceRef, ledgerEntry },
     config,
   );
 }

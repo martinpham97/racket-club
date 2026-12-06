@@ -60,11 +60,77 @@ export function balanceDue(inv: Invoice): Money {
 
 export function invoiceStatus(inv: Invoice): InvoiceStatus {
   if (inv.voided) return 'void';
-  const balance = balanceDue(inv).cents;
-  const paid = amountPaid(inv).cents;
-  if (balance === 0) return 'paid';
-  if (balance < 0) return 'overpaid';
-  return paid > 0 ? 'part_paid' : 'unpaid';
+  return statusFor(invoiceTotal(inv).cents, amountPaid(inv).cents);
+}
+
+/** Where an invoice that isn't void stands, from its total and what has been paid net of refunds. */
+export function statusFor(totalCents: number, paidCents: number): InvoiceStatus {
+  if (paidCents === totalCents) return 'paid';
+  if (paidCents > totalCents) return 'overpaid';
+  return paidCents > 0 ? 'part_paid' : 'unpaid';
+}
+
+/** How a coach records money received by hand; card and PayTo come from provider plugins. */
+export const MANUAL_METHODS = ['cash', 'payid', 'bank_transfer', 'other'] as const;
+export type ManualMethod = (typeof MANUAL_METHODS)[number];
+
+/** A payment or refund as the coach enters it; `entryId` makes a resend change nothing. */
+export interface LedgerForm {
+  entryId: string;
+  amountCents: number;
+  method: ManualMethod;
+  note: string | null;
+}
+
+export type LedgerFormResult =
+  | { kind: 'valid'; value: LedgerForm }
+  | { kind: 'invalid'; fields: string[] };
+
+/** Up to $100,000 in one entry: far above any lesson, low enough to catch a typo of zeros. */
+const MAX_ENTRY_CENTS = 10_000_000;
+
+export function parseLedgerForm(input: unknown): LedgerFormResult {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const fields: string[] = [];
+  if (typeof i.entryId !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(i.entryId)) {
+    fields.push('entryId');
+  }
+  const cents = i.amountCents;
+  if (!Number.isInteger(cents) || (cents as number) < 1 || (cents as number) > MAX_ENTRY_CENTS) {
+    fields.push('amountCents');
+  }
+  if (!MANUAL_METHODS.includes(i.method as ManualMethod)) fields.push('method');
+  const note = typeof i.note === 'string' ? i.note.trim() : '';
+  if ((i.note != null && typeof i.note !== 'string') || note.length > 500) fields.push('note');
+  if (fields.length) return { kind: 'invalid', fields };
+  return {
+    kind: 'valid',
+    value: {
+      entryId: i.entryId as string,
+      amountCents: cents as number,
+      method: i.method as ManualMethod,
+      note: note || null,
+    },
+  };
+}
+
+export type LedgerOutcome =
+  | { kind: 'applied'; status: InvoiceStatus; paidCents: number }
+  | { kind: 'rejected'; reason: 'void' | 'more-than-paid' };
+
+/**
+ * An invoice after one ledger entry: a payment (positive cents) or a refund (negative). A void
+ * invoice takes no payments but can still refund what was paid; nobody refunds more than that.
+ */
+export function applyLedgerEntry(
+  inv: { status: InvoiceStatus; totalCents: number; paidCents: number },
+  cents: number,
+): LedgerOutcome {
+  if (inv.status === 'void' && cents > 0) return { kind: 'rejected', reason: 'void' };
+  const paidCents = inv.paidCents + cents;
+  if (paidCents < 0) return { kind: 'rejected', reason: 'more-than-paid' };
+  const status = inv.status === 'void' ? 'void' : statusFor(inv.totalCents, paidCents);
+  return { kind: 'applied', status, paidCents };
 }
 
 export function isOverdue(inv: Invoice, now: Date): boolean {

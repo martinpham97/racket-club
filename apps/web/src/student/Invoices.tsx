@@ -1,4 +1,9 @@
-import { formatMoney, type InvoiceStatus, type PaymentDetails } from '@racket-club/core';
+import {
+  formatMoney,
+  type InvoiceStatus,
+  type ManualMethod,
+  type PaymentDetails,
+} from '@racket-club/core';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api } from '../api';
@@ -11,10 +16,22 @@ interface InvoiceView {
   currency: string;
   lines: Array<{ description: string; amount: { cents: number; currency: string } }>;
   totalCents: number;
+  paidCents: number;
   dueAt: string;
   status: InvoiceStatus;
   overdue: boolean;
   timeZone: string;
+  entries: LedgerEntry[];
+}
+
+/** A payment (positive cents) or refund (negative); notes and names reach staff only. */
+interface LedgerEntry {
+  entryId: string;
+  amountCents: number;
+  method: ManualMethod;
+  recordedAt: string;
+  note?: string | null;
+  recordedByName?: string;
 }
 
 const statusKey: Record<InvoiceStatus, string> = {
@@ -25,13 +42,52 @@ const statusKey: Record<InvoiceStatus, string> = {
   void: 'payments.void',
 };
 
-function StatusBadge({ invoice }: { invoice: InvoiceView }) {
+export function StatusBadge({ invoice }: { invoice: Pick<InvoiceView, 'status' | 'overdue'> }) {
   const { t } = useLang();
   return (
     <span className="rc-badges">
       <span className="rc-badge">{t(statusKey[invoice.status])}</span>
       {invoice.overdue && <span className="rc-badge rc-error">{t('payments.overdue')}</span>}
     </span>
+  );
+}
+
+/** Each payment and refund on an invoice, oldest first; staff also see notes and who. */
+export function LedgerEntries({
+  invoice,
+  staff = false,
+}: {
+  invoice: Pick<InvoiceView, 'entries' | 'currency' | 'timeZone'>;
+  staff?: boolean;
+}) {
+  const { t, locale } = useLang();
+  if (invoice.entries.length === 0) return null;
+  return (
+    <>
+      <h4>{t('payments.history')}</h4>
+      <ul className="rc-list">
+        {invoice.entries.map((e) => (
+          <li key={e.entryId} data-testid="ledger-entry">
+            <span className="rc-line">
+              <span>
+                {formatWhen(e.recordedAt, invoice.timeZone, locale)} ·{' '}
+                {t(`payments.methods.${e.method}`)}
+                {e.amountCents < 0 && ` · ${t('payments.refund')}`}
+              </span>
+              <span>
+                {formatMoney({ cents: e.amountCents, currency: invoice.currency }, locale)}
+              </span>
+            </span>
+            {staff && (
+              <span className="rc-muted">
+                {t('payments.admin.by', { name: e.recordedByName })}
+                {e.note && ` · ${e.note}`}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -123,6 +179,7 @@ export function InvoicePage() {
 
   const owing = invoice.status === 'unpaid' || invoice.status === 'part_paid';
   const { payId, bankAccount } = invoice.payTo;
+  const money = (cents: number) => formatMoney({ cents, currency: invoice.currency }, locale);
   return (
     <section className="rc-card" data-testid="invoice-page">
       {back}
@@ -140,11 +197,22 @@ export function InvoicePage() {
         ))}
         <li className="rc-line">
           <strong>{t('payments.total')}</strong>
-          <strong>
-            {formatMoney({ cents: invoice.totalCents, currency: invoice.currency }, locale)}
-          </strong>
+          <strong>{money(invoice.totalCents)}</strong>
         </li>
+        {invoice.paidCents !== 0 && (
+          <li className="rc-line">
+            <span>{t('payments.paidSoFar')}</span>
+            <span>{money(invoice.paidCents)}</span>
+          </li>
+        )}
+        {owing && invoice.paidCents > 0 && (
+          <li className="rc-line">
+            <strong>{t('payments.leftToPay')}</strong>
+            <strong>{money(invoice.totalCents - invoice.paidCents)}</strong>
+          </li>
+        )}
       </ul>
+      <LedgerEntries invoice={invoice} />
 
       {owing && (
         <>

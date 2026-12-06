@@ -1,4 +1,4 @@
-import type { AttendanceTick, InvoiceLine, InvoiceStatus } from '@racket-club/core';
+import type { AttendanceTick, InvoiceLine, InvoiceStatus, ManualMethod } from '@racket-club/core';
 import type {
   BookSeatsResult,
   CancelOwnResult,
@@ -62,8 +62,28 @@ export interface InvoiceRecord {
   totalCents: number;
   dueAt: string;
   status: InvoiceStatus;
+  /** Paid net of refunds. */
+  paidCents: number;
+  paidAt: string | null;
   createdAt: string;
 }
+
+/** One payment (positive cents) or refund (negative) in the append-only ledger. */
+export interface LedgerEntryRecord {
+  invoiceId: string;
+  entryId: string;
+  amountCents: number;
+  method: ManualMethod;
+  note: string | null;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+export type LedgerResult =
+  /** `replayed`: an entry with this id was already recorded; nothing changed. */
+  | { kind: 'recorded' | 'replayed'; invoice: InvoiceRecord }
+  | { kind: 'not-found' }
+  | { kind: 'rejected'; reason: 'void' | 'more-than-paid' };
 
 /** What happened to one attendance tick. */
 export interface TickOutcome {
@@ -120,6 +140,14 @@ export interface BookingStore {
   ): Promise<Array<{ userId: string; bookingId: string }>>;
   /** The user's invoices, newest first. */
   invoicesOf(tenantId: string, userId: string): Promise<InvoiceRecord[]>;
+  /** Add a payment or refund to an invoice's ledger and update the invoice, both or neither. */
+  recordLedgerEntry(
+    tenantId: string,
+    userId: string,
+    entry: LedgerEntryRecord,
+  ): Promise<LedgerResult>;
+  /** The user's payments and refunds, oldest first. */
+  ledgerOf(tenantId: string, userId: string): Promise<LedgerEntryRecord[]>;
   /** The user's own bookings, in start order. */
   bookingsOf(tenantId: string, userId: string): Promise<BookingRecord[]>;
   /** Everyone booked into one session. */

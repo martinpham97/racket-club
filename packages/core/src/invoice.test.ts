@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyLedgerEntry,
   balanceDue,
   bookingInvoice,
   checkBookingKind,
@@ -7,6 +8,7 @@ import {
   invoiceStatus,
   isOverdue,
   makeReference,
+  parseLedgerForm,
   recordPayment,
   referencePrefix,
   removeSessionLine,
@@ -177,5 +179,59 @@ describe('cancelling a session on an invoice', () => {
     });
     expect(removeSessionLine(inv('unpaid', line('a')), 'z')).toEqual({ kind: 'unchanged' });
     expect(removeSessionLine(inv('part_paid', line('a')), 'a')).toEqual({ kind: 'unchanged' });
+  });
+});
+
+describe('the payment ledger', () => {
+  const inv = (status: 'unpaid' | 'void' = 'unpaid', paidCents = 0) => ({
+    status,
+    totalCents: 5000,
+    paidCents,
+  });
+
+  it('moves an invoice through part paid, paid and overpaid, and back with refunds', () => {
+    expect(applyLedgerEntry(inv(), 2000)).toEqual({
+      kind: 'applied',
+      status: 'part_paid',
+      paidCents: 2000,
+    });
+    expect(applyLedgerEntry(inv('unpaid', 2000), 3000)).toMatchObject({ status: 'paid' });
+    expect(applyLedgerEntry(inv('unpaid', 5000), 1)).toMatchObject({ status: 'overpaid' });
+    expect(applyLedgerEntry(inv('unpaid', 5000), -5000)).toMatchObject({
+      status: 'unpaid',
+      paidCents: 0,
+    });
+  });
+
+  it('refuses a payment on a void invoice and a refund beyond what was paid', () => {
+    expect(applyLedgerEntry(inv('void'), 100)).toEqual({ kind: 'rejected', reason: 'void' });
+    expect(applyLedgerEntry(inv('void', 300), -300)).toEqual({
+      kind: 'applied',
+      status: 'void',
+      paidCents: 0,
+    });
+    expect(applyLedgerEntry(inv('unpaid', 300), -301)).toEqual({
+      kind: 'rejected',
+      reason: 'more-than-paid',
+    });
+  });
+
+  it('takes whole cents, a manual method and a short note', () => {
+    const form = {
+      entryId: 'b3c1f6a2-0000',
+      amountCents: 2500,
+      method: 'cash',
+      note: '  at court ',
+    };
+    expect(parseLedgerForm(form)).toEqual({
+      kind: 'valid',
+      value: { ...form, note: 'at court' },
+    });
+    expect(parseLedgerForm({ ...form, note: undefined })).toMatchObject({ value: { note: null } });
+    expect(
+      parseLedgerForm({ entryId: 'x', amountCents: 25.5, method: 'stripe', note: 'n'.repeat(501) }),
+    ).toEqual({ kind: 'invalid', fields: ['entryId', 'amountCents', 'method', 'note'] });
+    expect(parseLedgerForm({ ...form, amountCents: 0 })).toMatchObject({ fields: ['amountCents'] });
+    expect(parseLedgerForm(null)).toMatchObject({ kind: 'invalid' });
   });
 });

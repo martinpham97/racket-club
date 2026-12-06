@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  applyLedgerEntry,
   type ClassTemplate,
   formatLocalDate,
   type GeneratedSession,
@@ -13,6 +14,7 @@ import type {
   BookingStore,
   InvoiceDraft,
   InvoiceRecord,
+  LedgerEntryRecord,
   PromotionInvoice,
 } from './booking-store';
 import { MAX_SEATS } from './data/bookings';
@@ -182,6 +184,8 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
   const invoices = new Map<string, InvoiceRecord[]>();
   const invoiceOfBooking = new Map<string, string>();
   const references = new Set<string>();
+  // tenant#userId -> payments and refunds, in the order recorded
+  const ledger = new Map<string, LedgerEntryRecord[]>();
   /** Raise an invoice as the DynamoDB store does: a fresh reference, never reused. */
   const raise = (tenantId: string, userId: string, draft: InvoiceDraft, now: string) => {
     let reference = '';
@@ -193,7 +197,7 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
     const { referencePrefix: _, ...rest } = draft;
     invoices.set(k, [
       ...(invoices.get(k) ?? []),
-      { ...rest, reference, userId, status: 'unpaid', createdAt: now },
+      { ...rest, reference, userId, status: 'unpaid', paidCents: 0, paidAt: null, createdAt: now },
     ]);
     return { invoiceId: draft.invoiceId, reference };
   };
@@ -445,6 +449,26 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         promoted.push(next);
       }
       return promoted;
+    },
+    async recordLedgerEntry(tenantId, userId, entry) {
+      const k = `${tenantId}#${userId}`;
+      const inv = invoices.get(k)?.find((i) => i.invoiceId === entry.invoiceId);
+      if (!inv) return { kind: 'not-found' };
+      const entries = ledger.get(k) ?? [];
+      const same = (e: LedgerEntryRecord) =>
+        e.invoiceId === entry.invoiceId && e.entryId === entry.entryId;
+      if (entries.some(same)) return { kind: 'replayed', invoice: structuredClone(inv) };
+      const outcome = applyLedgerEntry(inv, entry.amountCents);
+      if (outcome.kind === 'rejected') return outcome;
+      const paidInFull = outcome.status === 'paid' || outcome.status === 'overpaid';
+      inv.status = outcome.status;
+      inv.paidCents = outcome.paidCents;
+      inv.paidAt = paidInFull ? (inv.paidAt ?? entry.recordedAt) : null;
+      ledger.set(k, [...entries, structuredClone(entry)]);
+      return { kind: 'recorded', invoice: structuredClone(inv) };
+    },
+    async ledgerOf(tenantId, userId) {
+      return structuredClone(ledger.get(`${tenantId}#${userId}`) ?? []);
     },
     async invoicesOf(tenantId, userId) {
       return structuredClone(invoices.get(`${tenantId}#${userId}`) ?? []).sort((a, b) =>
