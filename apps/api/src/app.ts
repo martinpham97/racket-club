@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import {
   applyBookingRules,
   awaitsApproval,
+  type BookingKind,
   type BookingRules,
+  bookingInvoice,
   type Clock,
   checkBooking,
+  checkBookingKind,
   checkCancel,
   generateSessions,
   parseAttendanceTicks,
@@ -14,6 +17,7 @@ import {
   parseOnboarding,
   parseSessionTime,
   planSchedule,
+  referencePrefix,
   resolveBranding,
   sessionTimes,
   spotsLeft,
@@ -27,11 +31,17 @@ import {
 } from '@racket-club/plugin-sdk';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
-import type { BookingStore } from './booking-store';
+import type { BookingStore, InvoiceDraft, PromotionInvoice } from './booking-store';
 import { MAX_SEATS } from './data/bookings';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
-import { newClass, type ScheduleStore, templateOf } from './schedule-store';
+import {
+  type ClassRecord,
+  newClass,
+  type ScheduleStore,
+  type SessionRecord,
+  templateOf,
+} from './schedule-store';
 import type { SettingsStore } from './settings-store';
 import type { UserStore } from './users';
 
@@ -190,6 +200,8 @@ export function createApp(deps: AppDeps) {
             cancelled: s.cancelled,
             open: checkBooking(s, now, rules).kind === 'open',
             bookedByMe: booked.has(s.sessionId),
+            /** Sold by the whole term only: no Book or waitlist on single sessions. */
+            termOnly: checkBookingKind(cls, 'single').kind === 'rejected',
             waiting: s.waiting,
             /** The student's place on this session's waitlist (1 is next), or null. */
             waitlistPlace: places.get(s.sessionId) ?? null,
@@ -198,6 +210,44 @@ export function createApp(deps: AppDeps) {
       }),
     );
   });
+
+  // ---- Invoices raised with bookings (docs/phase-1.md 1.9) -------------------------
+
+  /** The letters before every reference number, from the app's name. */
+  const prefixFor = async (tenantId: string) =>
+    referencePrefix(resolveBranding(await deps.settings.getBranding(tenantId), deps.env).appName);
+
+  /** The invoice a booking raises with it, or null for a free class. */
+  const draftInvoice = (
+    prefix: string,
+    cls: ClassRecord,
+    sessions: SessionRecord[],
+    kind: BookingKind,
+  ): InvoiceDraft | null => {
+    if (cls.price.cents === 0) return null;
+    const inv = bookingInvoice(cls, sessions, kind);
+    return {
+      invoiceId: randomUUID(),
+      coachId: cls.coachId,
+      referencePrefix: prefix,
+      currency: inv.total.currency,
+      lines: inv.lines,
+      totalCents: inv.total.cents,
+      dueAt: inv.dueAt,
+    };
+  };
+
+  /** The invoice for whoever gets a seat in `session` from its waitlist. */
+  const promotionInvoice = async (
+    tenantId: string,
+    cls: ClassRecord,
+    session: SessionRecord,
+  ): Promise<PromotionInvoice> => {
+    const prefix = await prefixFor(tenantId);
+    // A class sold by the term has no waitlist for single sessions, so no promotion to bill.
+    if (checkBookingKind(cls, 'single').kind === 'rejected') return () => null;
+    return () => draftInvoice(prefix, cls, [session], 'single');
+  };
 
   /** Why a student can't book right now, if they can't: approval comes before anything else. */
   const mayBook = async (c: Parameters<typeof profileOf>[0]) => {
@@ -216,7 +266,9 @@ export function createApp(deps: AppDeps) {
     if (!rules) return c.json({ error: 'awaiting-approval' }, 409);
     const found = await deps.schedule.getClass(tenantId, body.classId);
     const session = found?.sessions.find((s) => s.slot === body.slot);
-    if (!session) return c.json({ error: 'not found' }, 404);
+    if (!found || !session) return c.json({ error: 'not found' }, 404);
+    const kind = checkBookingKind(found.class, 'single');
+    if (kind.kind === 'rejected') return c.json({ error: kind.reason }, 409);
     const check = checkBooking(session, clock.now(), rules);
     if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
 
@@ -225,6 +277,7 @@ export function createApp(deps: AppDeps) {
       (c.get('user') as AuthUser).id,
       [{ ...session, bookingId: randomUUID() }],
       clock.now().toISOString(),
+      draftInvoice(await prefixFor(tenantId), found.class, [session], 'single'),
     );
     if (result.kind === 'booked') return c.json(result, 201);
     return c.json({ error: result.reason }, 409);
@@ -246,6 +299,11 @@ export function createApp(deps: AppDeps) {
     const mine = new Set(
       (await deps.bookings.bookingsOf(tenantId, userId)).map((b) => b.sessionId),
     );
+    // A term is sold once: a student holding any of its sessions already paid for the term.
+    const sold = checkBookingKind(found.class, 'single').kind === 'rejected';
+    if (sold && found.sessions.some((s) => mine.has(s.sessionId))) {
+      return c.json({ error: 'already-booked' }, 409);
+    }
     const now = clock.now();
     const seats = found.sessions
       .filter((s) => checkBooking(s, now, rules).kind === 'open' && !mine.has(s.sessionId))
@@ -253,7 +311,13 @@ export function createApp(deps: AppDeps) {
     if (seats.length === 0) return c.json({ error: 'nothing-to-book' }, 409);
     if (seats.length > MAX_SEATS) return c.json({ error: 'too-many-sessions' }, 409);
 
-    const result = await deps.bookings.book(tenantId, userId, seats, now.toISOString());
+    const result = await deps.bookings.book(
+      tenantId,
+      userId,
+      seats,
+      now.toISOString(),
+      draftInvoice(await prefixFor(tenantId), found.class, seats, 'term'),
+    );
     if (result.kind === 'booked') return c.json(result, 201);
     return c.json({ error: result.reason, slot: result.slot }, 409);
   });
@@ -264,7 +328,7 @@ export function createApp(deps: AppDeps) {
     const slot = c.req.param('slot');
     const found = await deps.schedule.getClass(tenantId, classId);
     const session = found?.sessions.find((s) => s.slot === slot);
-    if (!session) return c.json({ error: 'not found' }, 404);
+    if (!found || !session) return c.json({ error: 'not found' }, 404);
     // Refused with a reason, not an error: the app explains the coach's cut-off.
     const check = checkCancel(session, clock.now(), await rulesFor(c));
     if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
@@ -274,6 +338,7 @@ export function createApp(deps: AppDeps) {
       classId,
       slot,
       clock.now().toISOString(),
+      await promotionInvoice(tenantId, found.class, session),
     );
     if (result.kind === 'cancelled') return c.json(result);
     return c.json({ error: result.reason }, result.reason === 'not-booked' ? 404 : 409);
@@ -290,7 +355,10 @@ export function createApp(deps: AppDeps) {
     if (!rules) return c.json({ error: 'awaiting-approval' }, 409);
     const found = await deps.schedule.getClass(tenantId, body.classId);
     const session = found?.sessions.find((s) => s.slot === body.slot);
-    if (!session) return c.json({ error: 'not found' }, 404);
+    if (!found || !session) return c.json({ error: 'not found' }, 404);
+    // No waiting for one session of a class sold by the term.
+    const kind = checkBookingKind(found.class, 'single');
+    if (kind.kind === 'rejected') return c.json({ error: kind.reason }, 409);
     const now = clock.now();
     const check = checkBooking(session, now, rules);
     if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
@@ -314,6 +382,15 @@ export function createApp(deps: AppDeps) {
     );
     if (result.kind === 'left') return c.json(result);
     return c.json({ error: result.reason }, 404);
+  });
+
+  // The student's own invoices only: the user id comes from the token.
+  app.get('/me/invoices', signedIn, async (c) => {
+    const invoices = await deps.bookings.invoicesOf(
+      c.get('tenantId'),
+      (c.get('user') as AuthUser).id,
+    );
+    return c.json(invoices);
   });
 
   app.get('/me/bookings', signedIn, async (c) => {
@@ -540,8 +617,17 @@ export function createApp(deps: AppDeps) {
     }
     for (const slot of plan.cancels) await deps.schedule.cancelSession(tenantId, classId, slot);
     // New seats go to the students already waiting, in order, before anyone else can take them.
-    for (const s of resized.filter((s) => s.waiting > 0 && cls.capacity > s.capacity)) {
-      await deps.bookings.fillFromWaitlist(tenantId, classId, s.slot, now.toISOString());
+    // Billed at the new price, for the sessions as they are after the edit.
+    const toFill = resized.filter((s) => s.waiting > 0 && cls.capacity > s.capacity);
+    const edited = toFill.length ? await deps.schedule.getClass(tenantId, classId) : null;
+    for (const s of edited?.sessions.filter((e) => toFill.some((f) => f.slot === e.slot)) ?? []) {
+      await deps.bookings.fillFromWaitlist(
+        tenantId,
+        classId,
+        s.slot,
+        now.toISOString(),
+        await promotionInvoice(tenantId, edited?.class ?? cls, s),
+      );
     }
     return c.json({
       class: cls,

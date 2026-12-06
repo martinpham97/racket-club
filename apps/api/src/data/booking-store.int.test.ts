@@ -53,9 +53,9 @@ describe('dynamoBookingStore', () => {
     const c = await classWith(1);
     const [, second] = c.seats;
     if (!second) throw new Error('no sessions');
-    expect((await bookings.book(c.tenantId, 'sam', [second], now)).kind).toBe('booked');
+    expect((await bookings.book(c.tenantId, 'sam', [second], now, null)).kind).toBe('booked');
 
-    expect(await bookings.book(c.tenantId, 'linh', c.seats, now)).toEqual({
+    expect(await bookings.book(c.tenantId, 'linh', c.seats, now, null)).toEqual({
       kind: 'rejected',
       reason: 'full',
       classId: c.classId,
@@ -65,7 +65,9 @@ describe('dynamoBookingStore', () => {
     expect(await c.counts()).toEqual([0, 1, 0, 0]);
 
     const others = c.seats.filter((s) => s !== second);
-    expect(await bookings.book(c.tenantId, 'linh', others, now)).toMatchObject({ kind: 'booked' });
+    expect(await bookings.book(c.tenantId, 'linh', others, now, null)).toMatchObject({
+      kind: 'booked',
+    });
     expect(await c.counts()).toEqual([1, 1, 1, 1]);
     expect(
       (await bookings.bookingsOf(c.tenantId, 'linh')).map((b) => [b.startsAt, b.venue]),
@@ -76,9 +78,15 @@ describe('dynamoBookingStore', () => {
     const c = await classWith(5);
     const [first, second] = c.seats;
     if (!first || !second) throw new Error('no sessions');
-    await bookings.book(c.tenantId, 'linh', [first], now);
+    await bookings.book(c.tenantId, 'linh', [first], now, null);
     expect(
-      await bookings.book(c.tenantId, 'linh', [second, { ...first, bookingId: randomUUID() }], now),
+      await bookings.book(
+        c.tenantId,
+        'linh',
+        [second, { ...first, bookingId: randomUUID() }],
+        now,
+        null,
+      ),
     ).toMatchObject({ kind: 'rejected', reason: 'already-booked', slot: first.slot });
     expect(await c.counts()).toEqual([1, 0, 0, 0]);
   });
@@ -87,11 +95,13 @@ describe('dynamoBookingStore', () => {
     const c = await classWith(5);
     const [first] = c.seats;
     if (!first) throw new Error('no sessions');
-    await bookings.book(c.tenantId, 'linh', [first], now);
-    await bookings.book(c.tenantId, 'sam', [{ ...first, bookingId: randomUUID() }], now);
+    await bookings.book(c.tenantId, 'linh', [first], now, null);
+    await bookings.book(c.tenantId, 'sam', [{ ...first, bookingId: randomUUID() }], now, null);
 
     const taps = await Promise.all(
-      [1, 2, 3].map(() => bookings.cancel(c.tenantId, 'linh', c.classId, first.slot, now)),
+      [1, 2, 3].map(() =>
+        bookings.cancel(c.tenantId, 'linh', c.classId, first.slot, now, () => null),
+      ),
     );
     expect(taps.filter((r) => r.kind === 'cancelled')).toHaveLength(1);
     expect(taps.filter((r) => r.kind === 'rejected')).toEqual([
@@ -106,9 +116,11 @@ describe('dynamoBookingStore', () => {
     const c = await classWith(5);
     const [first] = c.seats;
     if (!first) throw new Error('no sessions');
-    await bookings.book(c.tenantId, 'linh', [first], now);
+    await bookings.book(c.tenantId, 'linh', [first], now, null);
     await schedule.cancelSession(c.tenantId, c.classId, first.slot);
-    expect(await bookings.cancel(c.tenantId, 'linh', c.classId, first.slot, now)).toEqual({
+    expect(
+      await bookings.cancel(c.tenantId, 'linh', c.classId, first.slot, now, () => null),
+    ).toEqual({
       kind: 'rejected',
       reason: 'session-cancelled',
     });

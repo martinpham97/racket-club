@@ -12,6 +12,7 @@ import {
   waitlistOf,
 } from './bookings';
 import type { DataService } from './entities';
+import { invoicesOf } from './invoices';
 import { toSession } from './schedule-store';
 
 type BookingItem = Awaited<ReturnType<typeof bookingsOf>>[number];
@@ -31,17 +32,18 @@ const toBooking = (b: BookingItem): BookingRecord => ({
 
 export function dynamoBookingStore(data: DataService): BookingStore {
   return {
-    book: (tenantId, userId, seats, createdAt) =>
-      bookSeats(data, { tenantId, userId, createdAt, seats }),
-    cancel: (tenantId, userId, classId, slot, now) =>
-      cancelOwnBooking(data, { tenantId, userId, classId, slot, now }),
+    book: (tenantId, userId, seats, createdAt, invoice) =>
+      bookSeats(data, { tenantId, userId, createdAt, seats, invoice }),
+    cancel: (tenantId, userId, classId, slot, now, promotionInvoice) =>
+      cancelOwnBooking(data, { tenantId, userId, classId, slot, now, promotionInvoice }),
     joinWaitlist: (tenantId, userId, classId, slot, joinedAt) =>
       joinWaitlist(data, { tenantId, userId, classId, slot, joinedAt }),
     leaveWaitlist: (tenantId, userId, classId, slot) =>
       leaveWaitlist(data, { tenantId, userId, classId, slot }),
     waitlistOf: (tenantId, userId) => waitlistOf(data, tenantId, userId),
-    fillFromWaitlist: (tenantId, classId, slot, now) =>
-      fillFromWaitlist(data, { tenantId, classId, slot, now }),
+    fillFromWaitlist: (tenantId, classId, slot, now, promotionInvoice) =>
+      fillFromWaitlist(data, { tenantId, classId, slot, now, promotionInvoice }),
+    invoicesOf: (tenantId, userId) => invoicesOf(data, tenantId, userId),
     async bookingsOf(tenantId, userId) {
       return (await bookingsOf(data, tenantId, userId)).map(toBooking);
     },
