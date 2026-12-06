@@ -660,6 +660,39 @@ describe('booking', () => {
       expect(await invoices(t, person('sam'))).toEqual([]);
     });
 
+    it("shows one of the student's own invoices with the coach's payment details", async () => {
+      const t = await setup();
+      const details = {
+        payId: '0412 345 678',
+        bankAccount: { accountName: 'Coach Linh', bsb: '062000', accountNumber: '12345678' },
+      };
+      expect((await t.send(staff, 'PUT', '/admin/settings/payment', details)).status).toBe(403);
+      const bad = await t.send(owner, 'PUT', '/admin/settings/payment', { payId: 'nope' });
+      expect(await bad.json()).toEqual({ error: 'invalid', fields: ['payId'] });
+      expect((await t.send(owner, 'PUT', '/admin/settings/payment', details)).status).toBe(200);
+      const payTo = {
+        payId: '0412345678',
+        bankAccount: { accountName: 'Coach Linh', bsb: '062-000', accountNumber: '12345678' },
+      };
+      expect(await (await t.send(owner, 'GET', '/admin/settings/payment')).json()).toEqual(payTo);
+      expect((await t.send(person('linh'), 'GET', '/admin/settings/payment')).status).toBe(403);
+
+      const linh = person('linh');
+      const [first] = t.slots as [string];
+      await t.book(linh, first);
+      const [listed] = await invoices(t, linh);
+      expect(listed).toMatchObject({ overdue: false, timeZone: 'Australia/Sydney' });
+      const id = (listed as Invoice & { invoiceId: string }).invoiceId;
+      const one = await t.send(linh, 'GET', `/me/invoices/${id}`);
+      expect(await one.json()).toMatchObject({ reference: listed?.reference, payTo });
+      // Someone else's invoice is not found, as if it didn't exist.
+      expect((await t.send(person('sam'), 'GET', `/me/invoices/${id}`)).status).toBe(404);
+
+      // Once the session starts, money still owed is overdue.
+      t.clock.advance(Date.parse(first) - Date.parse('2026-12-01T00:00:00.000Z') + 1);
+      expect((await invoices(t, linh))[0]).toMatchObject({ overdue: true });
+    });
+
     it('sells a class priced per term by the whole term only, once', async () => {
       const t = await setup(5);
       await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {

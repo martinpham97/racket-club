@@ -1,4 +1,10 @@
-import { type BookingRules, type Branding, defaultBookingRules } from '@racket-club/core';
+import {
+  type BookingRules,
+  type Branding,
+  defaultBookingRules,
+  noPaymentDetails,
+  type PaymentDetails,
+} from '@racket-club/core';
 import type { SettingsStore } from '../settings-store';
 import type { DataService } from './entities';
 
@@ -33,6 +39,14 @@ export function dynamoSettingsStore(
     },
     async saveBookingRules(tenantId, rules) {
       await settings.upsert({ tenantId }).set({ bookingRules: rules }).go();
+    },
+    async getPaymentDetails(tenantId) {
+      return (
+        ((await read(tenantId))?.paymentDetails as PaymentDetails | undefined) ?? noPaymentDetails
+      );
+    },
+    async savePaymentDetails(tenantId, details) {
+      await settings.upsert({ tenantId }).set({ paymentDetails: details }).go();
     },
   };
 }

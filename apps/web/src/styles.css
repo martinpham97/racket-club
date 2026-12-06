@@ -87,6 +87,8 @@ h2 {
 
 .rc-nav {
   display: flex;
+  /* More links than a phone is wide: wrap to a second row rather than spill off the screen. */
+  flex-wrap: wrap;
   justify-content: space-around;
   border-top: 1px solid var(--rc-color-border);
   background: var(--rc-color-surface);
@@ -241,4 +243,23 @@ a.rc-button {
   width: calc(var(--rc-space-unit, 4px) * 6);
   height: calc(var(--rc-space-unit, 4px) * 6);
   accent-color: var(--rc-color-primary);
+}
+/* Payment details: a label over each value, so long account names and PayIDs fit a phone. */
+.rc-fields {
+  display: grid;
+  gap: var(--rc-space-unit, 4px);
+  margin: 0;
+}
+.rc-fields dt {
+  color: var(--rc-color-text-muted);
+  margin-top: calc(var(--rc-space-unit, 4px) * 2);
+}
+.rc-fields dd {
+  margin: 0;
+}
+/* An invoice line: what it's for on the left, the amount on the right. */
+.rc-list > li.rc-line {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: baseline;
 }

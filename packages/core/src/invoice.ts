@@ -68,9 +68,12 @@ export function invoiceStatus(inv: Invoice): InvoiceStatus {
 }
 
 export function isOverdue(inv: Invoice, now: Date): boolean {
-  const status = invoiceStatus(inv);
-  return (status === 'unpaid' || status === 'part_paid') && now.getTime() > Date.parse(inv.dueAt);
+  return isPastDue(invoiceStatus(inv), inv.dueAt, now);
 }
+
+/** Money is still owed and the due time (the first session's start) has passed. */
+export const isPastDue = (status: InvoiceStatus, dueAt: string, now: Date): boolean =>
+  (status === 'unpaid' || status === 'part_paid') && now.getTime() > Date.parse(dueAt);
 
 /** Coach marks a (part) payment. Returns a new invoice; the ledger is never edited in place. */
 export function recordPayment(inv: Invoice, entry: PaymentEntry): Invoice {
