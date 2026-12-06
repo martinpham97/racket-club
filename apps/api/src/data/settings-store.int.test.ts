@@ -25,6 +25,20 @@ describe('dynamoSettingsStore', () => {
     expect(await store.getActivePlugins(t)).toEqual(['gamification']);
   });
 
+  it('keeps the payment details apart from the rest of the settings', async () => {
+    const store = dynamoSettingsStore(data);
+    const t = tenant();
+    expect(await store.getPaymentDetails(t)).toEqual({ payId: null, bankAccount: null });
+    await store.saveBranding(t, { appName: 'Smash Academy' });
+    const details = {
+      payId: 'coach@example.com',
+      bankAccount: { accountName: 'Linh Nguyen', bsb: '062-000', accountNumber: '12345678' },
+    };
+    await store.savePaymentDetails(t, details);
+    expect(await store.getPaymentDetails(t)).toEqual(details);
+    expect(await store.getBranding(t)).toEqual({ appName: 'Smash Academy' });
+  });
+
   it('keeps tenants apart', async () => {
     const store = dynamoSettingsStore(data);
     const [a, b] = [tenant(), tenant()];

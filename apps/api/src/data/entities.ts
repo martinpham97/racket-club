@@ -35,6 +35,7 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         tenantId,
         branding: { type: 'any' },
         bookingRules: { type: 'any' },
+        paymentDetails: { type: 'any' },
         activePlugins: { type: 'list', items: { type: 'string' } },
       },
       indexes: {

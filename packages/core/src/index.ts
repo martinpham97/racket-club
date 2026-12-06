@@ -6,5 +6,6 @@ export * from './events';
 export * from './invoice';
 export * from './money';
 export * from './onboarding';
+export * from './payment-details';
 export * from './schedule';
 export * from './time';

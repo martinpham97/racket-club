@@ -10,11 +10,13 @@ import {
   checkBookingKind,
   checkCancel,
   generateSessions,
+  isPastDue,
   parseAttendanceTicks,
   parseBookingRules,
   parseClassEdit,
   parseClassTemplate,
   parseOnboarding,
+  parsePaymentDetails,
   parseSessionTime,
   planSchedule,
   referencePrefix,
@@ -385,12 +387,30 @@ export function createApp(deps: AppDeps) {
   });
 
   // The student's own invoices only: the user id comes from the token.
-  app.get('/me/invoices', signedIn, async (c) => {
-    const invoices = await deps.bookings.invoicesOf(
-      c.get('tenantId'),
-      (c.get('user') as AuthUser).id,
-    );
-    return c.json(invoices);
+  /** The student's own invoices, with whether each is overdue and the zone to show dates in. */
+  async function myInvoices(c: { get: (k: 'tenantId' | 'user') => unknown }) {
+    const tenantId = c.get('tenantId') as string;
+    const [invoices, branding] = await Promise.all([
+      deps.bookings.invoicesOf(tenantId, (c.get('user') as AuthUser).id),
+      deps.settings.getBranding(tenantId),
+    ]);
+    const { timezone } = resolveBranding(branding, deps.env);
+    const now = clock.now();
+    return invoices.map((i) => ({
+      ...i,
+      overdue: isPastDue(i.status, i.dueAt, now),
+      timeZone: timezone,
+    }));
+  }
+
+  app.get('/me/invoices', signedIn, async (c) => c.json(await myInvoices(c)));
+
+  // One invoice and how to pay it. Invoices are keyed by user, so another's is never found.
+  app.get('/me/invoices/:invoiceId', signedIn, async (c) => {
+    const invoice = (await myInvoices(c)).find((i) => i.invoiceId === c.req.param('invoiceId'));
+    if (!invoice) return c.json({ error: 'not-found' }, 404);
+    const payTo = await deps.settings.getPaymentDetails(c.get('tenantId'));
+    return c.json({ ...invoice, payTo });
   });
 
   app.get('/me/bookings', signedIn, async (c) => {
@@ -456,6 +476,17 @@ export function createApp(deps: AppDeps) {
     if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
     const next = applyBookingRules(await rulesFor(c), parsed.value, clock.now());
     await deps.settings.saveBookingRules(c.get('tenantId'), next);
+    return c.json(parsed.value);
+  });
+
+  app.get('/admin/settings/payment', requireRole('owner'), async (c) =>
+    c.json(await deps.settings.getPaymentDetails(c.get('tenantId'))),
+  );
+
+  app.put('/admin/settings/payment', requireRole('owner'), async (c) => {
+    const parsed = parsePaymentDetails(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    await deps.settings.savePaymentDetails(c.get('tenantId'), parsed.value);
     return c.json(parsed.value);
   });
 
