@@ -3,7 +3,9 @@ import {
   applyLedgerEntry,
   balanceDue,
   bookingInvoice,
+  cancelSessionLine,
   checkBookingKind,
+  creditToApply,
   type Invoice,
   invoiceStatus,
   isOverdue,
@@ -11,7 +13,7 @@ import {
   parseLedgerForm,
   recordPayment,
   referencePrefix,
-  removeSessionLine,
+  statusFor,
 } from './invoice';
 import { money } from './money';
 
@@ -158,27 +160,61 @@ describe('cancelling a session on an invoice', () => {
     amount: money(2500),
     source: { kind, ref },
   });
-  const inv = (status: 'unpaid' | 'part_paid', ...lines: ReturnType<typeof line>[]) => ({
-    lines,
-    currency: 'AUD',
-    status,
-  });
+  const inv = (paidCents: number, ...lines: ReturnType<typeof line>[]) => {
+    const totalCents = lines.length * 2500;
+    return { lines, totalCents, paidCents, status: statusFor(totalCents, paidCents) };
+  };
 
   it('takes the line off an unpaid invoice, and voids one left empty', () => {
-    expect(removeSessionLine(inv('unpaid', line('a'), line('b')), 'a')).toEqual({
-      kind: 'updated',
+    expect(cancelSessionLine(inv(0, line('a'), line('b')), 'a')).toEqual({
+      kind: 'changed',
       lines: [line('b')],
-      total: money(2500),
+      totalCents: 2500,
+      status: 'unpaid',
+      paidCents: 0,
+      creditCents: 0,
     });
-    expect(removeSessionLine(inv('unpaid', line('a')), 'a')).toEqual({ kind: 'void' });
+    expect(cancelSessionLine(inv(0, line('a')), 'a')).toMatchObject({
+      status: 'void',
+      lines: [line('a')],
+      creditCents: 0,
+    });
   });
 
-  it('leaves term lines, other sessions and invoices with money paid alone', () => {
-    expect(removeSessionLine(inv('unpaid', line('c1', 'term')), 'c1')).toEqual({
+  it('turns what was paid for the cancelled session into credit', () => {
+    // Paid in full for two: one comes off, its $25 is credit, the other stays paid.
+    expect(cancelSessionLine(inv(5000, line('a'), line('b')), 'a')).toMatchObject({
+      totalCents: 2500,
+      status: 'paid',
+      paidCents: 2500,
+      creditCents: 2500,
+    });
+    // Part paid: what was paid still covers the rest, so nothing is credit yet.
+    expect(cancelSessionLine(inv(2000, line('a'), line('b')), 'a')).toMatchObject({
+      status: 'part_paid',
+      paidCents: 2000,
+      creditCents: 0,
+    });
+    // Voided: all of it.
+    expect(cancelSessionLine(inv(1000, line('a')), 'a')).toMatchObject({
+      status: 'void',
+      paidCents: 0,
+      creditCents: 1000,
+    });
+  });
+
+  it('leaves term lines, other sessions and void invoices alone', () => {
+    expect(cancelSessionLine(inv(0, line('c1', 'term')), 'c1')).toEqual({ kind: 'unchanged' });
+    expect(cancelSessionLine(inv(0, line('a')), 'z')).toEqual({ kind: 'unchanged' });
+    expect(cancelSessionLine({ ...inv(0, line('a')), status: 'void' }, 'a')).toEqual({
       kind: 'unchanged',
     });
-    expect(removeSessionLine(inv('unpaid', line('a')), 'z')).toEqual({ kind: 'unchanged' });
-    expect(removeSessionLine(inv('part_paid', line('a')), 'a')).toEqual({ kind: 'unchanged' });
+  });
+
+  it('applies as much credit as a new invoice needs, or all there is', () => {
+    expect(creditToApply(1000, 2500)).toBe(1000);
+    expect(creditToApply(4000, 2500)).toBe(2500);
+    expect(creditToApply(0, 2500)).toBe(0);
   });
 });
 

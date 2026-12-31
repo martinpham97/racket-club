@@ -2,6 +2,7 @@ import {
   formatMoney,
   formatMoneyInput,
   type InvoiceStatus,
+  type LedgerMethod,
   MANUAL_METHODS,
   type ManualMethod,
   parseMoneyInput,
@@ -10,7 +11,7 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import { ApiError, api } from '../api';
 import { formatWhen, useLang } from '../format';
-import { LedgerEntries, StatusBadge } from '../student/Invoices';
+import { CreditCard, type CreditView, LedgerEntries, StatusBadge } from '../student/Invoices';
 
 /** An invoice as `/admin/students/:userId/invoices` returns it. */
 export interface AdminInvoice {
@@ -27,16 +28,18 @@ export interface AdminInvoice {
   entries: Array<{
     entryId: string;
     amountCents: number;
-    method: ManualMethod;
+    method: LedgerMethod;
     recordedAt: string;
     note: string | null;
-    recordedByName: string;
+    /** Null for what the app did itself (credit taken or given). */
+    recordedByName: string | null;
   }>;
 }
 
 interface StudentInvoices {
   student: { userId: string; name: string; email: string };
   invoices: AdminInvoice[];
+  credit: CreditView;
 }
 
 /**
@@ -59,6 +62,7 @@ export function StudentPayments({ canRefund }: { canRefund: boolean }) {
 
   if (view === null) return <p className="rc-card">{t('sessions.loading')}</p>;
   if (view === 'failed') return <p className="rc-card rc-error">{t('sessions.loadFailed')}</p>;
+  const base = `/admin/students/${userId}/invoices`;
 
   return (
     <section className="rc-stack" data-testid="student-payments">
@@ -66,6 +70,25 @@ export function StudentPayments({ canRefund }: { canRefund: boolean }) {
         <h2>{t('payments.admin.title', { name: view.student.name })}</h2>
         <span className="rc-muted">{view.student.email}</span>
       </header>
+      {view.credit.entries.length > 0 && (
+        <div data-testid="admin-credit">
+          <CreditCard credit={view.credit} staff />
+          {canRefund && view.credit.balanceCents > 0 && (
+            <LedgerForm
+              initialAmount={owingInput(view.credit.balanceCents)}
+              actions={[
+                {
+                  path: `/admin/students/${userId}/credit/refunds`,
+                  label: t('payments.admin.refundCredit'),
+                  done: t('payments.admin.creditRefunded'),
+                  next: (res: { balanceCents: number }) => owingInput(res.balanceCents),
+                },
+              ]}
+              onSaved={load}
+            />
+          )}
+        </div>
+      )}
       {view.invoices.length === 0 && <p className="rc-card">{t('payments.admin.noInvoices')}</p>}
       {view.invoices.map((inv) => {
         const money = (cents: number) => formatMoney({ cents, currency: inv.currency }, locale);
@@ -93,7 +116,32 @@ export function StudentPayments({ canRefund }: { canRefund: boolean }) {
               </li>
             </ul>
             <LedgerEntries invoice={inv} staff />
-            <LedgerForm invoice={inv} userId={userId} canRefund={canRefund} onSaved={load} />
+            <LedgerForm
+              initialAmount={owingInput(inv.totalCents - inv.paidCents)}
+              actions={[
+                ...(inv.status !== 'void'
+                  ? [
+                      {
+                        path: `${base}/${inv.invoiceId}/payments`,
+                        label: t('payments.admin.record'),
+                        done: t('payments.admin.recorded'),
+                        next: (res: AdminInvoice) => owingInput(res.totalCents - res.paidCents),
+                      },
+                    ]
+                  : []),
+                ...(canRefund && inv.paidCents > 0
+                  ? [
+                      {
+                        path: `${base}/${inv.invoiceId}/refunds`,
+                        label: t('payments.admin.recordRefund'),
+                        done: t('payments.admin.refunded'),
+                        next: (res: AdminInvoice) => owingInput(res.totalCents - res.paidCents),
+                      },
+                    ]
+                  : []),
+              ]}
+              onSaved={load}
+            />
           </article>
         );
       })}
@@ -101,69 +149,80 @@ export function StudentPayments({ canRefund }: { canRefund: boolean }) {
   );
 }
 
-/** What is still owed, ready to record as the next payment (blank once nothing is). */
-function owingInput(inv: Pick<AdminInvoice, 'totalCents' | 'paidCents'>) {
-  const owing = inv.totalCents - inv.paidCents;
-  return owing > 0 ? formatMoneyInput(owing) : '';
-}
+/** An amount ready to record next: what is owed or held (blank once nothing is). */
+const owingInput = (cents: number) => (cents > 0 ? formatMoneyInput(cents) : '');
 
 /** A fresh id per entry: a resend of the same form (a double tap, a retry) records it once. */
 const newEntryId = () => crypto.randomUUID();
 
+/** One thing the form can record: the first is the form's submit, the rest are extra buttons. */
+interface LedgerAction {
+  path: string;
+  label: string;
+  /** Shown once it is saved. */
+  done: string;
+  /** The amount to offer next, from the response. */
+  next: (response: never) => string;
+}
+
+const errorKeys: Record<string, string> = {
+  'more-than-paid': 'payments.admin.moreThanPaid',
+  'more-than-credit': 'payments.admin.moreThanCredit',
+  void: 'payments.admin.void',
+};
+
+/**
+ * Amount, method and note, sent to one of `actions`. The amount starts at what is owed (or held)
+ * and, after each save, is what is left by the saved response (not the reload, which can land
+ * after the coach has typed the next amount).
+ */
 function LedgerForm({
-  invoice,
-  userId,
-  canRefund,
+  initialAmount,
+  actions,
   onSaved,
 }: {
-  invoice: AdminInvoice;
-  userId: string;
-  canRefund: boolean;
+  initialAmount: string;
+  actions: LedgerAction[];
   onSaved: () => Promise<void>;
 }) {
   const { t } = useLang();
-  const [amount, setAmount] = useState(() => owingInput(invoice));
+  const [amount, setAmount] = useState(initialAmount);
   const [method, setMethod] = useState<ManualMethod>('cash');
   const [note, setNote] = useState('');
-  // One pending id per kind, so a refund never replays a payment that used the same id.
-  const fresh = () => ({ payments: newEntryId(), refunds: newEntryId() });
+  // One pending id per action, so a refund never replays a payment that used the same id.
+  const fresh = () => Object.fromEntries(actions.map((a) => [a.path, newEntryId()]));
   const [entryIds, setEntryIds] = useState(fresh);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
-  async function save(kind: 'payments' | 'refunds', e?: FormEvent) {
+  async function save(action: LedgerAction, e?: FormEvent) {
     e?.preventDefault();
     const cents = parseMoneyInput(amount);
     if (!cents) return setMessage({ text: t('payments.admin.amountInvalid'), error: true });
     try {
-      const updated = await api<AdminInvoice>(
-        `/admin/students/${userId}/invoices/${invoice.invoiceId}/${kind}`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ entryId: entryIds[kind], amountCents: cents, method, note }),
-        },
-      );
-      setAmount(owingInput(updated));
+      const response = await api<never>(action.path, {
+        method: 'POST',
+        body: JSON.stringify({
+          entryId: entryIds[action.path] ?? newEntryId(),
+          amountCents: cents,
+          method,
+          note,
+        }),
+      });
+      setAmount(action.next(response));
       setEntryIds(fresh());
       setNote('');
-      setMessage({
-        text: t(kind === 'payments' ? 'payments.admin.recorded' : 'payments.admin.refunded'),
-        error: false,
-      });
+      setMessage({ text: action.done, error: false });
       await onSaved();
     } catch (err) {
-      const reason = err instanceof ApiError ? err.body.error : undefined;
-      const key =
-        reason === 'more-than-paid'
-          ? 'payments.admin.moreThanPaid'
-          : reason === 'void'
-            ? 'payments.admin.void'
-            : 'payments.admin.failed';
-      setMessage({ text: t(key), error: true });
+      const reason = err instanceof ApiError ? String(err.body.error) : '';
+      setMessage({ text: t(errorKeys[reason] ?? 'payments.admin.failed'), error: true });
     }
   }
 
+  const [primary, ...more] = actions;
+  if (!primary) return null;
   return (
-    <form className="rc-actions" onSubmit={(e) => void save('payments', e)}>
+    <form className="rc-actions" onSubmit={(e) => void save(primary, e)}>
       <label className="rc-field">
         <span>{t('payments.admin.amount')}</span>
         <input
@@ -189,20 +248,19 @@ function LedgerForm({
         <span>{t('payments.admin.note')}</span>
         <input value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
       </label>
-      {invoice.status !== 'void' && (
-        <button type="submit" className="rc-button">
-          {t('payments.admin.record')}
-        </button>
-      )}
-      {canRefund && invoice.paidCents > 0 && (
+      <button type="submit" className="rc-button">
+        {primary.label}
+      </button>
+      {more.map((a) => (
         <button
+          key={a.path}
           type="button"
           className="rc-button rc-button-secondary"
-          onClick={() => void save('refunds')}
+          onClick={() => void save(a)}
         >
-          {t('payments.admin.recordRefund')}
+          {a.label}
         </button>
-      )}
+      ))}
       {message && (
         <span role="status" className={message.error ? 'rc-error' : 'rc-success'}>
           {message.text}

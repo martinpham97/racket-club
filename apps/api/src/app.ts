@@ -36,6 +36,7 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { type AuthUser, type AuthVariables, publicRoute, requireRole } from './auth';
 import type { BookingStore, InvoiceDraft, PromotionInvoice } from './booking-store';
 import { MAX_SEATS } from './data/bookings';
+import { SYSTEM } from './data/invoices';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
 import {
@@ -217,6 +218,23 @@ export function createApp(deps: AppDeps) {
   });
 
   // ---- Invoices raised with bookings (docs/phase-1.md 1.9) -------------------------
+
+  /**
+   * Cancel a session, then take it off its students' invoices, crediting what they paid. A
+   * repeat (after a failure part-way) finds it already cancelled and settles what is left.
+   */
+  const cancelSession = async (tenantId: string, classId: string, slot: string) => {
+    const result = await deps.schedule.cancelSession(tenantId, classId, slot);
+    if (result.kind === 'cancelled' || result.reason === 'already-cancelled') {
+      await deps.bookings.settleCancelledSession(
+        tenantId,
+        classId,
+        slot,
+        clock.now().toISOString(),
+      );
+    }
+    return result;
+  };
 
   /** The letters before every reference number, from the app's name. */
   const prefixFor = async (tenantId: string) =>
@@ -419,6 +437,24 @@ export function createApp(deps: AppDeps) {
 
   app.get('/me/invoices', signedIn, async (c) => c.json(await myInvoices(c)));
 
+  /** A user's credit, in the coach's currency, with its history. */
+  async function creditFor(tenantId: string, userId: string) {
+    const [credit, branding] = await Promise.all([
+      deps.bookings.creditOf(tenantId, userId),
+      deps.settings.getBranding(tenantId),
+    ]);
+    const { currency, timezone } = resolveBranding(branding, deps.env);
+    return { ...credit, currency, timeZone: timezone };
+  }
+
+  app.get('/me/credit', signedIn, async (c) => {
+    const credit = await creditFor(c.get('tenantId'), (c.get('user') as AuthUser).id);
+    return c.json({
+      ...credit,
+      entries: credit.entries.map(({ note: _n, recordedBy: _b, ...e }) => e),
+    });
+  });
+
   // One invoice and how to pay it. Invoices are keyed by user, so another's is never found.
   app.get('/me/invoices/:invoiceId', signedIn, async (c) => {
     const invoice = (await myInvoices(c)).find((i) => i.invoiceId === c.req.param('invoiceId'));
@@ -511,19 +547,26 @@ export function createApp(deps: AppDeps) {
     const userId = c.req.param('userId');
     const [student] = await deps.users.getMany(tenantId, [userId]);
     if (!student) return c.json({ error: 'not-found' }, 404);
-    const invoices = await invoicesFor(tenantId, userId);
-    // Who recorded each entry, by name: the coach or one of the staff.
-    const ids = [...new Set(invoices.flatMap((i) => i.entries.map((e) => e.recordedBy)))];
+    const [invoices, credit] = await Promise.all([
+      invoicesFor(tenantId, userId),
+      creditFor(tenantId, userId),
+    ]);
+    // Who recorded each entry, by name: the coach or one of the staff (none for the app's own).
+    const ids = [
+      ...new Set([
+        ...invoices.flatMap((i) => i.entries.map((e) => e.recordedBy)),
+        ...credit.entries.map((e) => e.recordedBy),
+      ]),
+    ].filter((id) => id !== SYSTEM);
     const names = new Map((await deps.users.getMany(tenantId, ids)).map((u) => [u.userId, u.name]));
+    const named = <E extends { recordedBy: string }>(e: E) => ({
+      ...e,
+      recordedByName: e.recordedBy === SYSTEM ? null : (names.get(e.recordedBy) ?? e.recordedBy),
+    });
     return c.json({
       student: { userId, name: student.name, email: student.email },
-      invoices: invoices.map((i) => ({
-        ...i,
-        entries: i.entries.map((e) => ({
-          ...e,
-          recordedByName: names.get(e.recordedBy) ?? e.recordedBy,
-        })),
-      })),
+      invoices: invoices.map((i) => ({ ...i, entries: i.entries.map(named) })),
+      credit: { ...credit, entries: credit.entries.map(named) },
     });
   });
 
@@ -562,6 +605,25 @@ export function createApp(deps: AppDeps) {
     requireRole('owner'),
     ledgerRoute(-1),
   );
+
+  // Credit paid back to a student who won't use it: the coach's call, like any refund.
+  app.post('/admin/students/:userId/credit/refunds', requireRole('owner'), async (c) => {
+    const tenantId = c.get('tenantId');
+    const userId = c.req.param('userId');
+    const parsed = parseLedgerForm(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') {
+      return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    }
+    const [student] = await deps.users.getMany(tenantId, [userId]);
+    if (!student) return c.json({ error: 'not-found' }, 404);
+    const result = await deps.bookings.refundCredit(tenantId, userId, {
+      ...parsed.value,
+      recordedBy: (c.get('user') as AuthUser).id,
+      recordedAt: clock.now().toISOString(),
+    });
+    if (result.kind === 'rejected') return c.json({ error: result.reason }, 409);
+    return c.json({ balanceCents: result.balanceCents }, result.kind === 'recorded' ? 201 : 200);
+  });
 
   app.post('/admin/students/:userId/approve', coachOrStaff, async (c) => {
     const approved = await deps.users.approve(
@@ -719,7 +781,7 @@ export function createApp(deps: AppDeps) {
     for (const a of plan.adds) {
       await deps.schedule.addSession(tenantId, classId, a, { oneOff: false });
     }
-    for (const slot of plan.cancels) await deps.schedule.cancelSession(tenantId, classId, slot);
+    for (const slot of plan.cancels) await cancelSession(tenantId, classId, slot);
     // New seats go to the students already waiting, in order, before anyone else can take them.
     // Billed at the new price, for the sessions as they are after the edit.
     const toFill = resized.filter((s) => s.waiting > 0 && cls.capacity > s.capacity);
@@ -792,7 +854,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.post('/admin/classes/:classId/sessions/:slot/cancel', requireRole('owner'), async (c) => {
-    const result = await deps.schedule.cancelSession(
+    const result = await cancelSession(
       c.get('tenantId'),
       c.req.param('classId'),
       c.req.param('slot'),

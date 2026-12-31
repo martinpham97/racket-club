@@ -735,14 +735,14 @@ describe('booking', () => {
         paidCents: 10_000,
       });
 
-      // Students can't record money, and a cancel leaves an invoice with money on it alone.
+      // Students can't record money. A cancel takes its session off: $100 paid now covers it.
       expect((await pay(linh, 'payments', 'entry-0006', 100)).status).toBe(403);
       await t.cancel(linh, first);
       const mine = (await invoices(t, linh))[0] as Invoice & {
         paidCents: number;
         entries: object[];
       };
-      expect(mine).toMatchObject({ status: 'part_paid', totalCents: 12_500, paidCents: 10_000 });
+      expect(mine).toMatchObject({ status: 'paid', totalCents: 10_000, paidCents: 10_000 });
       // The student sees each entry, without the coach's notes or who recorded it.
       expect(mine.entries).toEqual([
         {
@@ -792,6 +792,124 @@ describe('booking', () => {
       const onVoid = await t.send(owner, 'POST', url, form);
       expect(onVoid.status).toBe(409);
       expect(await onVoid.json()).toEqual({ error: 'void' });
+    });
+
+    it('turns paid sessions that are cancelled into credit, used by the next booking', async () => {
+      const t = await setup();
+      const linh = person('linh');
+      const [first, second] = t.slots as [string, string];
+      type Credit = { balanceCents: number; currency: string; entries: object[] };
+      const credit = async () => (await (await t.send(linh, 'GET', '/me/credit')).json()) as Credit;
+      const idOf = async () =>
+        ((await invoices(t, linh))[0] as Invoice & { invoiceId: string }).invoiceId;
+      const form = (entryId: string, amountCents: number) => ({
+        entryId,
+        amountCents,
+        method: 'cash',
+        note: 'see you next term',
+      });
+
+      // Paid, then cancelled by the student: the invoice is void and the $25 is credit.
+      await t.book(linh, first);
+      const paidFor = await idOf();
+      await t.send(owner, 'POST', `/admin/students/linh/invoices/${paidFor}/payments`, {
+        ...form('entry-0001', 2500),
+        note: null,
+      });
+      t.clock.advance(60_000);
+      await t.cancel(linh, first);
+      expect((await invoices(t, linh))[0]).toMatchObject({
+        status: 'void',
+        paidCents: 0,
+        entries: [
+          expect.objectContaining({ amountCents: 2500, method: 'cash' }),
+          expect.objectContaining({ amountCents: -2500, method: 'credit' }),
+        ],
+      });
+      expect(await credit()).toEqual({
+        balanceCents: 2500,
+        currency: 'AUD',
+        timeZone: 'Australia/Sydney',
+        entries: [
+          {
+            entryId: expect.any(String),
+            amountCents: 2500,
+            reason: 'cancellation',
+            invoiceId: paidFor,
+            method: null,
+            recordedAt: expect.any(String),
+          },
+        ],
+      });
+
+      // The next booking is paid from it.
+      t.clock.advance(60_000);
+      await t.book(linh, second);
+      expect((await invoices(t, linh))[0]).toMatchObject({
+        status: 'paid',
+        paidCents: 2500,
+        entries: [expect.objectContaining({ amountCents: 2500, method: 'credit' })],
+      });
+      expect((await credit()).balanceCents).toBe(0);
+
+      // The coach cancels that session: credit again, once, however often it is cancelled.
+      t.clock.advance(60_000);
+      const cancelSecond = `/admin/classes/${t.classId}/sessions/${encodeURIComponent(second)}/cancel`;
+      expect((await t.send(owner, 'POST', cancelSecond)).status).toBe(200);
+      expect((await t.send(owner, 'POST', cancelSecond)).status).toBe(409);
+      expect((await invoices(t, linh))[0]).toMatchObject({ status: 'void', paidCents: 0 });
+      expect((await credit()).balanceCents).toBe(2500);
+
+      // Only the coach pays credit back, never more than there is, and a resend once.
+      const refunds = '/admin/students/linh/credit/refunds';
+      expect((await t.send(staff, 'POST', refunds, form('refund-0001', 1000))).status).toBe(403);
+      const tooMuch = await t.send(owner, 'POST', refunds, form('refund-0001', 2501));
+      expect([tooMuch.status, await tooMuch.json()]).toEqual([409, { error: 'more-than-credit' }]);
+      const refunded = await t.send(owner, 'POST', refunds, form('refund-0001', 1000));
+      expect([refunded.status, await refunded.json()]).toEqual([201, { balanceCents: 1500 }]);
+      const resent = await t.send(owner, 'POST', refunds, form('refund-0001', 1000));
+      expect([resent.status, await resent.json()]).toEqual([200, { balanceCents: 1500 }]);
+      expect(
+        (
+          await t.send(
+            owner,
+            'POST',
+            '/admin/students/nobody/credit/refunds',
+            form('refund-0002', 1),
+          )
+        ).status,
+      ).toBe(404);
+
+      // What is left goes towards the whole term (first is free again; second is cancelled).
+      t.clock.advance(60_000);
+      await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
+      expect((await invoices(t, linh))[0]).toMatchObject({
+        status: 'part_paid',
+        totalCents: 4 * 2500,
+        paidCents: 1500,
+      });
+      expect((await credit()).balanceCents).toBe(0);
+
+      // Staff see the credit, the coach's note on the refund and who made it.
+      const view = (await (await t.send(staff, 'GET', '/admin/students/linh/invoices')).json()) as {
+        credit: Credit;
+      };
+      expect(view.credit.entries).toEqual([
+        expect.objectContaining({ reason: 'cancellation', recordedByName: null }),
+        expect.objectContaining({ reason: 'booking', amountCents: -2500 }),
+        expect.objectContaining({ reason: 'cancellation', amountCents: 2500 }),
+        expect.objectContaining({
+          reason: 'refund',
+          amountCents: -1000,
+          method: 'cash',
+          note: 'see you next term',
+          recordedBy: 'coach',
+          recordedByName: expect.any(String),
+        }),
+        expect.objectContaining({ reason: 'booking', amountCents: -1500 }),
+      ]);
+      // The student doesn't see the note.
+      expect(JSON.stringify(await credit())).not.toContain('see you next term');
     });
 
     it('sells a class priced per term by the whole term only, once', async () => {

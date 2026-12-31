@@ -129,19 +129,28 @@ describe('invoices raised with bookings', () => {
     expect((await bookings.invoicesOf(c.tenantId, 'linh'))[0]).toMatchObject({ status: 'void' });
   });
 
-  it('leaves an invoice with money paid, and a whole-term line, as they are', async () => {
+  it('credits money paid for a cancelled session, and leaves a whole-term line', async () => {
     const c = await classWith(5);
     const [first] = c.sessions as [(typeof c.sessions)[0]];
     await c.book('linh', [first], 'single');
     const [inv] = await bookings.invoicesOf(c.tenantId, 'linh');
-    await data.entities.invoice
-      .patch({ tenantId: c.tenantId, userId: 'linh', invoiceId: inv?.invoiceId as string })
-      .set({ status: 'part_paid', dueAt: inv?.dueAt as string })
-      .go();
+    await bookings.recordLedgerEntry(c.tenantId, 'linh', {
+      invoiceId: inv?.invoiceId as string,
+      entryId: 'entry-0001',
+      amountCents: 1000,
+      method: 'cash',
+      note: null,
+      recordedBy: 'coach',
+      recordedAt: now,
+    });
     await c.cancel('linh', first.slot);
     expect((await bookings.invoicesOf(c.tenantId, 'linh'))[0]).toMatchObject({
-      status: 'part_paid',
-      totalCents: 2500,
+      status: 'void',
+      paidCents: 0,
+    });
+    expect(await bookings.creditOf(c.tenantId, 'linh')).toMatchObject({
+      balanceCents: 1000,
+      entries: [{ amountCents: 1000, reason: 'cancellation', invoiceId: inv?.invoiceId }],
     });
 
     const term = await classWith(5, 'term');
@@ -170,7 +179,7 @@ describe('invoices raised with bookings', () => {
     ]);
   });
 
-  it('fits the largest booking, 49 seats and its invoice, in one transaction', async () => {
+  it('fits the largest booking, 47 seats and its invoice paid from credit, in one transaction', async () => {
     const tenantId = `test-${randomUUID()}`;
     const seats = [];
     // Two weekly classes over 25 weeks give 50 sessions; book all but one.
@@ -197,7 +206,9 @@ describe('invoices raised with bookings', () => {
       seats.push(...((await schedule.getClass(tenantId, cls.classId))?.sessions ?? []));
     }
     const picked = seats.slice(0, MAX_SEATS);
-    expect(picked).toHaveLength(49);
+    expect(picked).toHaveLength(47);
+    // Credit makes the invoice five writes, not two: the most a booking can need.
+    await data.entities.credit.put({ tenantId, userId: 'linh', balanceCents: 2500 }).go();
     const inv = bookingInvoice(
       {
         classId: 'x',
@@ -224,7 +235,9 @@ describe('invoices raised with bookings', () => {
       },
     );
     expect(booked).toMatchObject({ kind: 'booked' });
-    expect(await bookings.invoicesOf(tenantId, 'linh')).toMatchObject([{ totalCents: 49 * 2500 }]);
+    expect(await bookings.invoicesOf(tenantId, 'linh')).toMatchObject([
+      { totalCents: 47 * 2500, paidCents: 2500, status: 'part_paid' },
+    ]);
   });
 
   it('draws another reference when one is taken', async () => {
@@ -318,5 +331,113 @@ describe('the payments ledger', () => {
     expect(await bookings.recordLedgerEntry(tenantId, 'sam', entry('e-4', invoiceId, 100))).toEqual(
       { kind: 'not-found' },
     );
+  });
+});
+
+describe('credit', () => {
+  const payment = (invoiceId: string, amountCents: number) => ({
+    invoiceId,
+    entryId: `entry-${randomUUID()}`,
+    amountCents,
+    method: 'cash' as const,
+    note: null,
+    recordedBy: 'coach',
+    recordedAt: now,
+  });
+  /** A class with `userId` holding $25 of credit, from a paid session they cancelled. */
+  async function withCredit(userId: string, capacity = 5) {
+    const c = await classWith(capacity);
+    const [first] = c.sessions as [(typeof c.sessions)[0]];
+    await c.book(userId, [first], 'single');
+    const [inv] = await bookings.invoicesOf(c.tenantId, userId);
+    await bookings.recordLedgerEntry(c.tenantId, userId, payment(inv?.invoiceId as string, 2500));
+    await c.cancel(userId, first.slot);
+    expect((await bookings.creditOf(c.tenantId, userId)).balanceCents).toBe(2500);
+    return c;
+  }
+
+  it('pays the next booking from credit, and never spends it twice', async () => {
+    const c = await withCredit('linh');
+    const [, ...rest] = c.sessions;
+    // Three single bookings at once, each wanting the whole $25: only one gets it.
+    const results = await Promise.all(rest.slice(0, 3).map((s) => c.book('linh', [s], 'single')));
+    expect(results.every((r) => r.kind === 'booked')).toBe(true);
+    const invoices = (await bookings.invoicesOf(c.tenantId, 'linh')).filter(
+      (i) => i.status !== 'void',
+    );
+    expect(invoices.map((i) => i.paidCents).sort()).toEqual([0, 0, 2500]);
+    expect(invoices.filter((i) => i.status === 'paid')).toHaveLength(1);
+    const credit = await bookings.creditOf(c.tenantId, 'linh');
+    expect(credit.balanceCents).toBe(0);
+    expect(credit.entries.map((e) => [e.reason, e.amountCents])).toEqual([
+      ['cancellation', 2500],
+      ['booking', -2500],
+    ]);
+    // The invoice it paid shows where the money came from.
+    const paid = invoices.find((i) => i.status === 'paid');
+    expect(
+      (await bookings.ledgerOf(c.tenantId, 'linh')).filter((e) => e.invoiceId === paid?.invoiceId),
+    ).toMatchObject([{ amountCents: 2500, method: 'credit', recordedBy: 'system' }]);
+  });
+
+  it('settles a session the coach cancelled for everyone booked, once', async () => {
+    const c = await classWith(5);
+    const [first, second] = c.sessions as [(typeof c.sessions)[0], (typeof c.sessions)[0]];
+    await c.book('linh', [first, second]);
+    await c.book('sam', [first], 'single');
+    const [linhs] = await bookings.invoicesOf(c.tenantId, 'linh');
+    await bookings.recordLedgerEntry(c.tenantId, 'linh', payment(linhs?.invoiceId as string, 5000));
+
+    expect(await schedule.cancelSession(c.tenantId, c.classId, first.slot)).toMatchObject({
+      kind: 'cancelled',
+    });
+    await Promise.all([
+      bookings.settleCancelledSession(c.tenantId, c.classId, first.slot, now),
+      bookings.settleCancelledSession(c.tenantId, c.classId, first.slot, now),
+    ]);
+    await bookings.settleCancelledSession(c.tenantId, c.classId, first.slot, now);
+
+    expect((await bookings.invoicesOf(c.tenantId, 'linh'))[0]).toMatchObject({
+      status: 'paid',
+      totalCents: 2500,
+      paidCents: 2500,
+    });
+    expect(await bookings.creditOf(c.tenantId, 'linh')).toMatchObject({
+      balanceCents: 2500,
+      entries: [{ reason: 'cancellation', amountCents: 2500 }],
+    });
+    expect(await bookings.invoicesOf(c.tenantId, 'sam')).toMatchObject([{ status: 'void' }]);
+    expect((await bookings.creditOf(c.tenantId, 'sam')).balanceCents).toBe(0);
+  });
+
+  it('pays credit back once, and never more than there is', async () => {
+    const c = await withCredit('linh');
+    const refund = {
+      entryId: 'refund-0001',
+      amountCents: 1000,
+      method: 'bank_transfer' as const,
+      note: null,
+      recordedBy: 'coach',
+      recordedAt: now,
+    };
+    const results = await Promise.all([
+      bookings.refundCredit(c.tenantId, 'linh', refund),
+      bookings.refundCredit(c.tenantId, 'linh', refund),
+    ]);
+    expect(results.map((r) => r.kind).sort()).toEqual(['recorded', 'replayed']);
+    expect(
+      await bookings.refundCredit(c.tenantId, 'linh', {
+        ...refund,
+        entryId: 'refund-0002',
+        amountCents: 1501,
+      }),
+    ).toEqual({ kind: 'rejected', reason: 'more-than-credit' });
+    expect(await bookings.creditOf(c.tenantId, 'linh')).toMatchObject({
+      balanceCents: 1500,
+      entries: [
+        { reason: 'cancellation' },
+        { reason: 'refund', amountCents: -1000, method: 'bank_transfer', invoiceId: null },
+      ],
+    });
   });
 });

@@ -1,6 +1,17 @@
 import { randomInt } from 'node:crypto';
-import { applyLedgerEntry, type InvoiceLine, type InvoiceStatus, money } from '@racket-club/core';
+import {
+  applyLedgerEntry,
+  creditToApply,
+  type InvoiceLine,
+  type InvoiceStatus,
+  money,
+  type SessionCancelBilling,
+  statusFor,
+} from '@racket-club/core';
 import type {
+  CreditEntryRecord,
+  CreditRefund,
+  CreditRefundResult,
   InvoiceDraft,
   InvoiceRecord,
   LedgerEntryRecord,
@@ -44,18 +55,41 @@ export function drawReference(prefix: string, attempt: number): string {
   return `${prefix}-${String(randomInt(10 ** digits)).padStart(digits, '0')}`;
 }
 
+/** Who recorded a move of money the app made itself (credit taken or given). */
+export const SYSTEM = 'system';
+
+/** The student's credit balance, read consistently: 0 if they never had any. */
+export async function creditBalance(data: DataService, tenantId: string, userId: string) {
+  const res = await data.entities.credit.get({ tenantId, userId }).go({ consistent: true });
+  return res.data?.balanceCents ?? 0;
+}
+
+const settled = (status: InvoiceStatus) => status === 'paid' || status === 'overpaid';
+
 /**
- * The two writes that raise an invoice inside a booking's transaction: the invoice, and the
- * claim on its reference (created on condition it doesn't exist, so references never repeat).
+ * The writes that raise an invoice inside a booking's transaction: the invoice, and the claim on
+ * its reference (created on condition it doesn't exist, so references never repeat). If the
+ * student has credit (`creditCents`, as read), as much as the invoice needs is taken from it in
+ * the same write: a ledger entry on the invoice, one on the credit ledger, and the balance, on
+ * condition it still holds that much. That makes 2 writes, or 5 with credit.
  *
  * Returned as `never[]`: ElectroDB's commit type carries a private symbol, so it can't be named
  * in this module's declarations, and `never[]` spreads into any transaction's list of writes.
  */
 export function invoiceWrites(
   tx: TxEntities,
-  input: { tenantId: string; userId: string; draft: InvoiceDraft; reference: string; now: string },
+  input: {
+    tenantId: string;
+    userId: string;
+    draft: InvoiceDraft;
+    reference: string;
+    now: string;
+    creditCents: number;
+  },
 ): never[] {
   const { tenantId, userId, draft, reference, now } = input;
+  const taken = creditToApply(input.creditCents, draft.totalCents);
+  const status = statusFor(draft.totalCents, taken);
   return [
     tx.invoice
       .create({
@@ -68,14 +102,116 @@ export function invoiceWrites(
         lines: toStoredLines(draft.lines),
         totalCents: draft.totalCents,
         dueAt: draft.dueAt,
+        status,
+        paidCents: taken,
+        ...(settled(status) && { paidAt: now }),
         createdAt: now,
       })
       .commit(),
     tx.invoiceRef.create({ tenantId, reference, invoiceId: draft.invoiceId, userId }).commit(),
+    ...(taken > 0
+      ? [
+          tx.ledgerEntry
+            .create({
+              tenantId,
+              userId,
+              invoiceId: draft.invoiceId,
+              entryId: `credit-${draft.invoiceId}`,
+              amountCents: taken,
+              method: 'credit',
+              recordedBy: SYSTEM,
+              recordedAt: now,
+            })
+            .commit(),
+          tx.creditEntry
+            .create({
+              tenantId,
+              userId,
+              entryId: `invoice-${draft.invoiceId}`,
+              amountCents: -taken,
+              reason: 'booking',
+              invoiceId: draft.invoiceId,
+              recordedBy: SYSTEM,
+              recordedAt: now,
+            })
+            .commit(),
+          tx.credit
+            .patch({ tenantId, userId })
+            .subtract({ balanceCents: taken })
+            .where((a, op) => op.gte(a.balanceCents, taken))
+            .commit(),
+        ]
+      : []),
   ] as never[];
 }
 
-type InvoiceItem = NonNullable<
+/**
+ * The writes that take a cancelled session off its invoice (core cancelSessionLine): the invoice
+ * on condition its version is the one read, and, for money paid for it, a ledger entry moving it
+ * off the invoice, one on the credit ledger and the balance. Entry ids come from the booking, so
+ * settling the same cancellation twice can't credit it twice. 1 write, or 4 with credit.
+ */
+export function cancellationWrites(
+  tx: TxEntities,
+  input: {
+    tenantId: string;
+    userId: string;
+    invoice: InvoiceItem;
+    billing: Extract<SessionCancelBilling, { kind: 'changed' }>;
+    bookingId: string;
+    now: string;
+  },
+): never[] {
+  const { tenantId, userId, invoice, billing, bookingId, now } = input;
+  const keys = { tenantId, userId, invoiceId: invoice.invoiceId };
+  const patch = tx.invoice
+    .patch(keys)
+    // dueAt goes with status: together they make the byStatus index key.
+    .set({
+      lines: toStoredLines(billing.lines),
+      totalCents: billing.totalCents,
+      status: billing.status,
+      dueAt: invoice.dueAt,
+      paidCents: billing.paidCents,
+      ...(settled(billing.status) && { paidAt: invoice.paidAt ?? now }),
+    });
+  const credit = billing.creditCents;
+  return [
+    (settled(billing.status) ? patch : patch.remove(['paidAt']))
+      .add({ version: 1 })
+      .where((a, op) => op.eq(a.version, invoice.version))
+      .commit(),
+    ...(credit > 0
+      ? [
+          tx.ledgerEntry
+            .create({
+              ...keys,
+              entryId: `cancel-${bookingId}`,
+              amountCents: -credit,
+              method: 'credit',
+              recordedBy: SYSTEM,
+              recordedAt: now,
+            })
+            .commit(),
+          tx.creditEntry
+            .create({
+              tenantId,
+              userId,
+              entryId: `cancel-${bookingId}`,
+              amountCents: credit,
+              reason: 'cancellation',
+              invoiceId: invoice.invoiceId,
+              recordedBy: SYSTEM,
+              recordedAt: now,
+            })
+            .commit(),
+          tx.credit.upsert({ tenantId, userId }).add({ balanceCents: credit }).commit(),
+        ]
+      : []),
+  ] as never[];
+}
+
+export type InvoiceItem = NonNullable<
   Awaited<ReturnType<ReturnType<DataService['entities']['invoice']['get']>['go']>>['data']
 >;
 
@@ -200,4 +336,74 @@ export async function ledgerOf(data: DataService, tenantId: string, userId: stri
       }),
     )
     .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+}
+
+/** The student's credit and every change to it, oldest first. */
+export async function creditOf(data: DataService, tenantId: string, userId: string) {
+  const [balanceCents, res] = await Promise.all([
+    creditBalance(data, tenantId, userId),
+    data.entities.creditEntry.query.byUser({ tenantId, userId }).go({ pages: 'all' }),
+  ]);
+  const entries = res.data
+    .map(
+      (e): CreditEntryRecord => ({
+        entryId: e.entryId,
+        amountCents: e.amountCents,
+        reason: e.reason,
+        invoiceId: e.invoiceId ?? null,
+        method: e.method ?? null,
+        note: e.note ?? null,
+        recordedBy: e.recordedBy,
+        recordedAt: e.recordedAt,
+      }),
+    )
+    .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+  return { balanceCents, entries };
+}
+
+/**
+ * Pay credit back to the student: a credit ledger entry (created on condition it doesn't exist,
+ * so a resend is a replay) and the balance, on condition it holds that much.
+ */
+export async function refundCredit(
+  data: DataService,
+  tenantId: string,
+  userId: string,
+  refund: CreditRefund,
+): Promise<CreditRefundResult> {
+  const { entryId } = refund;
+  for (let attempt = 1; ; attempt++) {
+    const [balanceCents, existing] = await Promise.all([
+      creditBalance(data, tenantId, userId),
+      data.entities.creditEntry.get({ tenantId, userId, entryId }).go({ consistent: true }),
+    ]);
+    if (existing.data) return { kind: 'replayed', balanceCents };
+    if (refund.amountCents > balanceCents) return { kind: 'rejected', reason: 'more-than-credit' };
+    const { canceled } = await data.transaction
+      .write((tx) => [
+        tx.creditEntry
+          .create({
+            tenantId,
+            userId,
+            entryId,
+            amountCents: -refund.amountCents,
+            reason: 'refund',
+            method: refund.method,
+            note: refund.note ?? undefined,
+            recordedBy: refund.recordedBy,
+            recordedAt: refund.recordedAt,
+          })
+          .commit(),
+        tx.credit
+          .patch({ tenantId, userId })
+          .subtract({ balanceCents: refund.amountCents })
+          .where((a, op) => op.gte(a.balanceCents, refund.amountCents))
+          .commit(),
+      ])
+      .go();
+    if (!canceled) return { kind: 'recorded', balanceCents: balanceCents - refund.amountCents };
+    // A resend raced this one, or a booking took some of the credit: read again.
+    if (attempt >= MAX_ATTEMPTS) throw new Error(`Refunding credit ${entryId} kept conflicting`);
+    await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
+  }
 }

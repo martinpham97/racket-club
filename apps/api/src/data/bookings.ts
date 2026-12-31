@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { removeSessionLine } from '@racket-club/core';
+import { cancelSessionLine } from '@racket-club/core';
 import type { InvoiceDraft, PromotionInvoice } from '../booking-store';
 import type { DataService } from './entities';
 import { sessionIdOf } from './entities';
-import { drawReference, fromStoredLines, invoiceWrites, toStoredLines } from './invoices';
+import {
+  cancellationWrites,
+  creditBalance,
+  drawReference,
+  fromStoredLines,
+  type InvoiceItem,
+  invoiceWrites,
+} from './invoices';
 
 /** One seat to take: the session (by class and slot), and what the booking records. */
 export interface Seat {
@@ -31,11 +38,11 @@ export type BookSeatsResult =
     };
 
 /**
- * Seats one transaction can take: two writes each, plus the invoice and its reference, and
- * DynamoDB takes 100. A whole term is at most 26 weeks (core MAX_TERM_DAYS), so it fits with
- * room for one-offs.
+ * Seats one transaction can take: two writes each, plus the invoice's (five, when it is paid from
+ * credit), and DynamoDB takes 100. A whole term is at most 26 weeks (core MAX_TERM_DAYS), so it
+ * fits with room for one-offs.
  */
-export const MAX_SEATS = 49;
+export const MAX_SEATS = 47;
 
 /** Concurrent transactions on one session can conflict; DynamoDB asks the caller to retry. */
 const MAX_ATTEMPTS = 8;
@@ -64,6 +71,7 @@ export async function bookSeats(
 
   for (let attempt = 1; ; attempt++) {
     const reference = draft ? drawReference(draft.referencePrefix, attempt) : '';
+    const creditCents = draft ? await creditBalance(data, tenantId, userId) : 0;
     const { canceled, data: results } = await data.transaction
       .write((tx) => [
         ...seats.flatMap((s) => [
@@ -91,7 +99,14 @@ export async function bookSeats(
             .commit(),
         ]),
         ...(draft
-          ? invoiceWrites(tx, { tenantId, userId, draft, reference, now: input.createdAt })
+          ? invoiceWrites(tx, {
+              tenantId,
+              userId,
+              draft,
+              reference,
+              now: input.createdAt,
+              creditCents,
+            })
           : []),
       ])
       .go();
@@ -109,7 +124,8 @@ export async function bookSeats(
     // Built with flatMap, so ElectroDB can't type each result; each one carries a `code`.
     const codes = (results as Array<{ code: string }>).map((r) => r.code);
     const failed = codes.indexOf('ConditionalCheckFailed');
-    // Past the seats: the reference was taken. Draw another and try again.
+    // Past the seats: the reference was taken, or a parallel booking used the credit. Draw
+    // another reference, read the credit again and try again.
     if (failed >= seats.length * 2 && attempt < MAX_ATTEMPTS) continue;
     if (failed >= 0 && failed < seats.length * 2) {
       const seat = seats[Math.floor(failed / 2)] as Seat;
@@ -167,14 +183,68 @@ async function queueOf(data: DataService, tenantId: string, sessionId: string) {
 
 type Waiter = Awaited<ReturnType<typeof queueOf>>[number];
 
+/** What cancelling `sessionId` does to the invoice its booking raised (core cancelSessionLine). */
+const billingOnCancel = (invoice: InvoiceItem, sessionId: string) =>
+  cancelSessionLine(
+    {
+      lines: fromStoredLines(invoice.lines, invoice.currency),
+      status: invoice.status,
+      paidCents: invoice.paidCents ?? 0,
+      totalCents: invoice.totalCents,
+    },
+    sessionId,
+  );
+
+/**
+ * After the coach cancels a session: take it off each booked student's invoice, crediting what
+ * they paid for it. One transaction per student, as a session's roster with credit moves would
+ * not fit in one; each is guarded by the invoice's version and keyed by the booking, so running
+ * this again (after a failure part-way) settles only what is left.
+ */
+export async function settleCancelledSession(
+  data: DataService,
+  input: { tenantId: string; classId: string; slot: string; now: string },
+) {
+  const { tenantId, classId, slot, now } = input;
+  const sessionId = sessionIdOf(classId, slot);
+  const bookings = await rosterOf(data, tenantId, classId, slot);
+  for (const booking of bookings) {
+    const { userId, invoiceId } = booking;
+    if (!invoiceId) continue;
+    for (let attempt = 1; ; attempt++) {
+      const invoice = (
+        await data.entities.invoice.get({ tenantId, userId, invoiceId }).go({ consistent: true })
+      ).data;
+      const billing = invoice ? billingOnCancel(invoice, sessionId) : null;
+      if (!invoice || billing?.kind !== 'changed') break;
+      const { canceled } = await data.transaction
+        .write((tx) =>
+          cancellationWrites(tx, {
+            tenantId,
+            userId,
+            invoice,
+            billing,
+            bookingId: booking.bookingId,
+            now,
+          }),
+        )
+        .go();
+      if (!canceled) break;
+      // A payment was recorded in between: read the invoice again.
+      if (attempt >= MAX_ATTEMPTS) throw new Error(`Settling ${sessionId} for ${userId} failed`);
+      await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
+    }
+  }
+}
+
 /**
  * A student gives back their seat. With nobody waiting, the booking is deleted and the session's
  * count goes down, on condition `waiting = 0`. With a waitlist, the same transaction deletes the
  * booking, takes the first student off the waitlist and books them (with their invoice), so the
  * seat never stands free and `booked` doesn't change. Parallel cancels both aim at the same first
  * student; the waitlist delete is conditional, so one wins and the other reads the queue again.
- * The cancelled session's line comes off the student's invoice if nothing is paid on it yet, in
- * the same write, guarded by the invoice's version. (The cut-off is checked by the caller.)
+ * The cancelled session's line comes off the student's invoice in the same write, guarded by the
+ * invoice's version; what was paid for it becomes credit. (The cut-off is checked by the caller.)
  */
 export async function cancelOwnBooking(
   data: DataService,
@@ -202,6 +272,8 @@ export async function cancelOwnBooking(
     const promoted = next ? { userId: next.userId, bookingId: randomUUID() } : null;
     const promotedInvoice =
       next && input.promotionInvoice ? input.promotionInvoice(next.userId) : null;
+    const promotedCredit =
+      next && promotedInvoice ? await creditBalance(data, tenantId, next.userId) : 0;
     const invoice = booking.invoiceId
       ? (
           await data.entities.invoice
@@ -209,15 +281,8 @@ export async function cancelOwnBooking(
             .go({ consistent: true })
         ).data
       : null;
-    const removal = invoice
-      ? removeSessionLine(
-          {
-            lines: fromStoredLines(invoice.lines, invoice.currency),
-            currency: invoice.currency,
-            status: invoice.status,
-          },
-          sessionId,
-        )
+    const billing = invoice
+      ? billingOnCancel(invoice, sessionId)
       : ({ kind: 'unchanged' } as const);
 
     const { canceled, data: results } = await data.transaction
@@ -266,19 +331,15 @@ export async function cancelOwnBooking(
                 )
                 .commit(),
             ]),
-        ...(invoice && removal.kind !== 'unchanged'
-          ? [
-              tx.invoice
-                .patch({ tenantId, userId, invoiceId: invoice.invoiceId })
-                .set(
-                  removal.kind === 'void'
-                    ? { status: 'void', dueAt: invoice.dueAt }
-                    : { lines: toStoredLines(removal.lines), totalCents: removal.total.cents },
-                )
-                .add({ version: 1 })
-                .where((a, op) => op.eq(a.version, invoice.version))
-                .commit(),
-            ]
+        ...(invoice && billing.kind === 'changed'
+          ? cancellationWrites(tx, {
+              tenantId,
+              userId,
+              invoice,
+              billing,
+              bookingId: booking.bookingId,
+              now: input.now,
+            })
           : []),
         ...(next && promotedInvoice
           ? invoiceWrites(tx, {
@@ -287,6 +348,7 @@ export async function cancelOwnBooking(
               draft: promotedInvoice,
               reference: drawReference(promotedInvoice.referencePrefix, attempt),
               now: input.now,
+              creditCents: promotedCredit,
             })
           : []),
       ])
@@ -299,7 +361,7 @@ export async function cancelOwnBooking(
     }
     // Otherwise the booking, the queue or the invoice changed under us (the coach cancelled the
     // session, a second tap won, someone joined or left the waitlist, a payment was recorded, a
-    // reference was taken): read again and decide from what is there now.
+    // reference was taken, credit was used): read again and decide from what is there now.
     if (attempt >= MAX_ATTEMPTS) {
       throw new Error(`Cancelling failed: ${results.map((r) => r.code).join(', ')}`);
     }
@@ -421,6 +483,7 @@ export async function fillFromWaitlist(
     if (!s || s.cancelled || !next || s.booked >= s.capacity) return promoted;
     const bookingId = randomUUID();
     const draft = input.promotionInvoice?.(next.userId) ?? null;
+    const creditCents = draft ? await creditBalance(data, tenantId, next.userId) : 0;
     const { canceled, data: results } = await data.transaction
       .write((tx) => [
         tx.waitlist
@@ -458,6 +521,7 @@ export async function fillFromWaitlist(
               draft,
               reference: drawReference(draft.referencePrefix, attempt),
               now: input.now,
+              creditCents,
             })
           : []),
       ])

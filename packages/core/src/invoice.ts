@@ -73,6 +73,8 @@ export function statusFor(totalCents: number, paidCents: number): InvoiceStatus 
 /** How a coach records money received by hand; card and PayTo come from provider plugins. */
 export const MANUAL_METHODS = ['cash', 'payid', 'bank_transfer', 'other'] as const;
 export type ManualMethod = (typeof MANUAL_METHODS)[number];
+/** How money reached (or left) an invoice: by hand, or moved from or to the student's credit. */
+export type LedgerMethod = ManualMethod | 'credit';
 
 /** A payment or refund as the coach enters it; `entryId` makes a resend change nothing. */
 export interface LedgerForm {
@@ -248,29 +250,57 @@ export function referencePrefix(appName: string): string {
   return initials.length >= 2 ? initials : 'RC';
 }
 
-export type LineRemoval =
+export type SessionCancelBilling =
   | { kind: 'unchanged' }
-  | { kind: 'updated'; lines: InvoiceLine[]; total: Money }
-  | { kind: 'void' };
+  | {
+      kind: 'changed';
+      /** What is left on the invoice; a void invoice keeps its last lines on record. */
+      lines: InvoiceLine[];
+      totalCents: number;
+      status: InvoiceStatus;
+      paidCents: number;
+      /** Paid for what came off: it leaves the invoice and goes on the student's credit. */
+      creditCents: number;
+    };
 
 /**
- * What a cancelled session does to its unpaid invoice: its line comes off, and an invoice with
- * nothing left is voided. A whole-term line stays (a term is not sold by the session), and so
- * does anything on an invoice with money paid against it: that becomes credit instead.
+ * What a cancelled session does to its invoice: its line comes off, and an invoice with nothing
+ * left is voided. Money paid beyond the new total (all of it, if voided) becomes credit, used up
+ * by later bookings, so a paid booking that is cancelled is never lost. A whole-term line stays:
+ * a term is not sold by the session.
  */
-export function removeSessionLine(
-  inv: { lines: InvoiceLine[]; currency: string; status: InvoiceStatus },
+export function cancelSessionLine(
+  inv: { lines: InvoiceLine[]; status: InvoiceStatus; paidCents: number; totalCents: number },
   sessionId: string,
-): LineRemoval {
-  if (inv.status !== 'unpaid') return { kind: 'unchanged' };
+): SessionCancelBilling {
+  if (inv.status === 'void') return { kind: 'unchanged' };
   const lines = inv.lines.filter(
     (l) => !(l.source.kind === 'session' && l.source.ref === sessionId),
   );
   if (lines.length === inv.lines.length) return { kind: 'unchanged' };
-  if (lines.length === 0) return { kind: 'void' };
-  const total = money(
-    lines.reduce((sum, l) => sum + l.amount.cents, 0),
-    inv.currency,
-  );
-  return { kind: 'updated', lines, total };
+  if (lines.length === 0) {
+    return {
+      kind: 'changed',
+      lines: inv.lines,
+      totalCents: inv.totalCents,
+      status: 'void',
+      paidCents: 0,
+      creditCents: inv.paidCents,
+    };
+  }
+  const totalCents = lines.reduce((sum, l) => sum + l.amount.cents, 0);
+  const creditCents = Math.max(0, inv.paidCents - totalCents);
+  const paidCents = inv.paidCents - creditCents;
+  return {
+    kind: 'changed',
+    lines,
+    totalCents,
+    status: statusFor(totalCents, paidCents),
+    paidCents,
+    creditCents,
+  };
 }
+
+/** Credit a new invoice takes from the student's balance: as much as it needs, or all there is. */
+export const creditToApply = (balanceCents: number, totalCents: number): number =>
+  Math.max(0, Math.min(balanceCents, totalCents));

@@ -101,3 +101,58 @@ test('the coach records part payments and a refund, and the student sees the bal
   await expect(screen).toContainText('Refund');
   await expect(screen).toContainText('$5.00');
 });
+
+test('a paid session the coach cancels becomes credit for the next booking', async ({
+  browser,
+  page,
+}) => {
+  const name = `Squad ${randomUUID().slice(0, 8)}`;
+  const { class: cls, sessions } = await createClass(page.request, name, 12);
+  const [first, second] = sessions.map((s) => s.slot) as [string, string];
+  const student = await newStudent(page);
+  const book = (slot: string) =>
+    page.request.post('/api/bookings', { ...as(student), data: { classId: cls.classId, slot } });
+  expect((await book(first)).status()).toBe(201);
+  const [invoice] = await (await page.request.get('/api/me/invoices', as(student))).json();
+  const paid = await page.request.post(
+    `/api/admin/students/${student.id}/invoices/${invoice.invoiceId}/payments`,
+    { ...as(coach), data: { entryId: randomUUID(), amountCents: 2500, method: 'cash' } },
+  );
+  expect(paid.status()).toBe(201);
+  const cancelled = await page.request.post(
+    `/api/admin/classes/${cls.classId}/sessions/${encodeURIComponent(first)}/cancel`,
+    as(coach),
+  );
+  expect(cancelled.ok()).toBe(true);
+
+  // The student sees the $25 as credit.
+  await page.goto('/payments');
+  const credit = page.getByTestId('credit');
+  await expect(credit.getByRole('heading')).toHaveText('Credit: $25.00');
+  await expect(credit.getByTestId('credit-entry')).toContainText('Cancelled session');
+
+  // The coach pays $10 of it back.
+  const coachPage = await (await browser.newContext()).newPage();
+  await signIn(coachPage, coach);
+  await coachPage.goto(`/admin/students/${student.id}/payments`);
+  const held = coachPage.getByTestId('admin-credit');
+  await expect(held.getByLabel('Amount')).toHaveValue('25');
+  await held.getByLabel('Amount').fill('10');
+  await held.getByLabel('Method').selectOption({ label: 'Bank transfer' });
+  await held.getByRole('button', { name: 'Pay credit back' }).click();
+  await expect(held.getByRole('status')).toHaveText('Credit paid back.');
+  await expect(held.getByRole('heading')).toHaveText('Credit: $15.00');
+  await expect(held.getByLabel('Amount')).toHaveValue('15');
+
+  // The rest goes towards the next booking.
+  expect((await book(second)).status()).toBe(201);
+  await page.reload();
+  await expect(credit.getByRole('heading')).toHaveText('Credit: $0.00');
+  const newest = page.getByTestId('invoice').first();
+  await expect(newest).toContainText('Part paid');
+  await newest.getByRole('link').click();
+  const screen = page.getByTestId('invoice-page');
+  await expect(screen.getByTestId('ledger-entry')).toContainText('From credit');
+  await expect(screen.getByText('Left to pay')).toBeVisible();
+  await expect(screen).toContainText('$10.00');
+});

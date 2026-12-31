@@ -148,6 +148,18 @@ export default {
     history: 'Payments and refunds',
     refund: 'Refund',
     methods: { cash: 'Cash', payid: 'PayID', bank_transfer: 'Bank transfer', other: 'Other' },
+    fromCredit: 'From credit',
+    toCredit: 'Moved to credit',
+    credit: {
+      title: 'Credit',
+      balance: 'Credit: {amount}',
+      explain: 'Money paid for cancelled sessions. It pays for your next bookings.',
+      reasons: {
+        cancellation: 'Cancelled session',
+        booking: 'Used on a booking',
+        refund: 'Paid back',
+      },
+    },
     admin: {
       title: 'Payments: {name}',
       open: 'Payments',
@@ -164,6 +176,9 @@ export default {
       moreThanPaid: "That's more than was paid on this invoice.",
       void: 'This invoice is cancelled, so it takes no payments.',
       failed: "That didn't work. Please try again.",
+      refundCredit: 'Pay credit back',
+      creditRefunded: 'Credit paid back.',
+      moreThanCredit: "That's more than their credit.",
     },
   },
   notifications: {

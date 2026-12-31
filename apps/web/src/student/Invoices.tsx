@@ -1,6 +1,7 @@
 import {
   formatMoney,
   type InvoiceStatus,
+  type LedgerMethod,
   type ManualMethod,
   type PaymentDetails,
 } from '@racket-club/core';
@@ -24,14 +25,54 @@ interface InvoiceView {
   entries: LedgerEntry[];
 }
 
-/** A payment (positive cents) or refund (negative); notes and names reach staff only. */
+/**
+ * A payment (positive cents) or refund (negative); method `credit` is money taken from or moved
+ * to the student's credit. Notes and names reach staff only (no name: the app made it).
+ */
 interface LedgerEntry {
   entryId: string;
   amountCents: number;
-  method: ManualMethod;
+  method: LedgerMethod;
   recordedAt: string;
   note?: string | null;
-  recordedByName?: string;
+  recordedByName?: string | null;
+}
+
+/** The student's credit, as `/me/credit` returns it. */
+export interface CreditView {
+  balanceCents: number;
+  currency: string;
+  timeZone: string;
+  entries: Array<{
+    entryId: string;
+    amountCents: number;
+    reason: 'cancellation' | 'booking' | 'refund';
+    method: ManualMethod | null;
+    recordedAt: string;
+    note?: string | null;
+    recordedByName?: string | null;
+  }>;
+}
+
+/** How an entry reached the invoice: a method, a refund, or a move from or to credit. */
+function entryLabel(t: (key: string) => string, e: LedgerEntry) {
+  if (e.method === 'credit')
+    return t(e.amountCents > 0 ? 'payments.fromCredit' : 'payments.toCredit');
+  const method = t(`payments.methods.${e.method}`);
+  return e.amountCents < 0 ? `${method} · ${t('payments.refund')}` : method;
+}
+
+/** Who recorded it and their note, for staff; nothing for what the app did itself. */
+function StaffDetail({ name, note }: { name?: string | null; note?: string | null }) {
+  const { t } = useLang();
+  if (!name && !note) return null;
+  return (
+    <span className="rc-muted">
+      {name && t('payments.admin.by', { name })}
+      {name && note && ' · '}
+      {note}
+    </span>
+  );
 }
 
 const statusKey: Record<InvoiceStatus, string> = {
@@ -70,20 +111,13 @@ export function LedgerEntries({
           <li key={e.entryId} data-testid="ledger-entry">
             <span className="rc-line">
               <span>
-                {formatWhen(e.recordedAt, invoice.timeZone, locale)} ·{' '}
-                {t(`payments.methods.${e.method}`)}
-                {e.amountCents < 0 && ` · ${t('payments.refund')}`}
+                {formatWhen(e.recordedAt, invoice.timeZone, locale)} · {entryLabel(t, e)}
               </span>
               <span>
                 {formatMoney({ cents: e.amountCents, currency: invoice.currency }, locale)}
               </span>
             </span>
-            {staff && (
-              <span className="rc-muted">
-                {t('payments.admin.by', { name: e.recordedByName })}
-                {e.note && ` · ${e.note}`}
-              </span>
-            )}
+            {staff && <StaffDetail name={e.recordedByName} note={e.note} />}
           </li>
         ))}
       </ul>
@@ -91,36 +125,76 @@ export function LedgerEntries({
   );
 }
 
-/** The student's invoices, newest first. */
-export function Invoices() {
+/**
+ * A student's credit and where it came from and went; staff also see notes and who. Nothing
+ * shows for a student who never had any.
+ */
+export function CreditCard({ credit, staff = false }: { credit: CreditView; staff?: boolean }) {
   const { t, locale } = useLang();
-  const [invoices, setInvoices] = useState<InvoiceView[] | 'failed' | null>(null);
-  useEffect(() => {
-    api<InvoiceView[]>('/me/invoices').then(setInvoices, () => setInvoices('failed'));
-  }, []);
-
-  if (invoices === null) return <p className="rc-card">{t('sessions.loading')}</p>;
-  if (invoices === 'failed') return <p className="rc-card rc-error">{t('sessions.loadFailed')}</p>;
-
+  if (credit.entries.length === 0) return null;
+  const money = (cents: number) => formatMoney({ cents, currency: credit.currency }, locale);
   return (
-    <section className="rc-card" data-testid="invoices">
-      <h2>{t('payments.title')}</h2>
-      {invoices.length === 0 && <p>{t('payments.empty')}</p>}
+    <section className="rc-card" data-testid="credit">
+      <h3>{t('payments.credit.balance', { amount: money(credit.balanceCents) })}</h3>
+      <p className="rc-muted">{t('payments.credit.explain')}</p>
       <ul className="rc-list">
-        {invoices.map((i) => (
-          <li key={i.invoiceId} data-testid="invoice">
-            <Link to={`/payments/${i.invoiceId}`}>
-              <strong>{i.reference}</strong>
-            </Link>
-            <span>{formatMoney({ cents: i.totalCents, currency: i.currency }, locale)}</span>
-            <span className="rc-muted">
-              {t('payments.due', { date: formatWhen(i.dueAt, i.timeZone, locale) })}
+        {credit.entries.map((e) => (
+          <li key={e.entryId} data-testid="credit-entry">
+            <span className="rc-line">
+              <span>
+                {formatWhen(e.recordedAt, credit.timeZone, locale)} ·{' '}
+                {t(`payments.credit.reasons.${e.reason}`)}
+                {e.method && ` · ${t(`payments.methods.${e.method}`)}`}
+              </span>
+              <span>{money(e.amountCents)}</span>
             </span>
-            <StatusBadge invoice={i} />
+            {staff && <StaffDetail name={e.recordedByName} note={e.note} />}
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+/** The student's credit, then their invoices, newest first. */
+export function Invoices() {
+  const { t, locale } = useLang();
+  const [view, setView] = useState<
+    { invoices: InvoiceView[]; credit: CreditView } | 'failed' | null
+  >(null);
+  useEffect(() => {
+    Promise.all([api<InvoiceView[]>('/me/invoices'), api<CreditView>('/me/credit')]).then(
+      ([invoices, credit]) => setView({ invoices, credit }),
+      () => setView('failed'),
+    );
+  }, []);
+
+  if (view === null) return <p className="rc-card">{t('sessions.loading')}</p>;
+  if (view === 'failed') return <p className="rc-card rc-error">{t('sessions.loadFailed')}</p>;
+  const { invoices } = view;
+
+  return (
+    <div className="rc-stack">
+      <CreditCard credit={view.credit} />
+      <section className="rc-card" data-testid="invoices">
+        <h2>{t('payments.title')}</h2>
+        {invoices.length === 0 && <p>{t('payments.empty')}</p>}
+        <ul className="rc-list">
+          {invoices.map((i) => (
+            <li key={i.invoiceId} data-testid="invoice">
+              <Link to={`/payments/${i.invoiceId}`}>
+                <strong>{i.reference}</strong>
+              </Link>
+              <span>{formatMoney({ cents: i.totalCents, currency: i.currency }, locale)}</span>
+              <span className="rc-muted">
+                {t('payments.due', { date: formatWhen(i.dueAt, i.timeZone, locale) })}
+              </span>
+              <StatusBadge invoice={i} />
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
   );
 }
 
