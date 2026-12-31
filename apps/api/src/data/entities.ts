@@ -340,7 +340,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         entryId: { type: 'string', required: true, readOnly: true },
         amountCents: { type: 'number', required: true, readOnly: true },
         method: {
-          type: ['cash', 'payid', 'bank_transfer', 'other'] as const,
+          // `credit`: moved from the student's credit (a booking) or to it (a cancellation).
+          type: ['cash', 'payid', 'bank_transfer', 'other', 'credit'] as const,
           required: true,
           readOnly: true,
         },
@@ -358,8 +359,78 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
+  /**
+   * A student's credit: money paid for sessions that were cancelled, used up by later bookings.
+   * Every change is a creditEntry in the same transaction; the balance is kept here so a booking
+   * can take it on condition there is enough (`balanceCents >= taken`), never read-then-write.
+   */
+  const credit = new Entity(
+    {
+      model: { entity: 'credit', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        userId: { type: 'string', required: true, readOnly: true },
+        balanceCents: { type: 'number', required: true, default: 0 },
+      },
+      indexes: {
+        byUser: {
+          pk: key('pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          sk: key('sk', 'CREDIT', []),
+        },
+      },
+    },
+    config,
+  );
+
+  /**
+   * The credit ledger: append-only, created on condition it doesn't exist. Positive cents came
+   * from a cancelled session; negative went to a booking's invoice or back to the student.
+   */
+  const creditEntry = new Entity(
+    {
+      model: { entity: 'creditEntry', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        userId: { type: 'string', required: true, readOnly: true },
+        entryId: { type: 'string', required: true, readOnly: true },
+        amountCents: { type: 'number', required: true, readOnly: true },
+        reason: {
+          type: ['cancellation', 'booking', 'refund'] as const,
+          required: true,
+          readOnly: true,
+        },
+        /** The invoice it came from or went to; none for a refund. */
+        invoiceId: { type: 'string', readOnly: true },
+        /** How a refund was paid back. */
+        method: { type: ['cash', 'payid', 'bank_transfer', 'other'] as const, readOnly: true },
+        note: { type: 'string', readOnly: true },
+        recordedBy: { type: 'string', required: true, readOnly: true },
+        recordedAt: { type: 'string', required: true, readOnly: true },
+      },
+      indexes: {
+        byUser: {
+          pk: key('pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          sk: key('sk', 'CREDIT#${entryId}', ['entryId']),
+        },
+      },
+    },
+    config,
+  );
+
   return new Service(
-    { settings, user, class: klass, session, booking, waitlist, invoice, invoiceRef, ledgerEntry },
+    {
+      settings,
+      user,
+      class: klass,
+      session,
+      booking,
+      waitlist,
+      invoice,
+      invoiceRef,
+      ledgerEntry,
+      credit,
+      creditEntry,
+    },
     config,
   );
 }

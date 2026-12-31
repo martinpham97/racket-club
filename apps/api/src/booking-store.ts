@@ -1,4 +1,10 @@
-import type { AttendanceTick, InvoiceLine, InvoiceStatus, ManualMethod } from '@racket-club/core';
+import type {
+  AttendanceTick,
+  InvoiceLine,
+  InvoiceStatus,
+  LedgerMethod,
+  ManualMethod,
+} from '@racket-club/core';
 import type {
   BookSeatsResult,
   CancelOwnResult,
@@ -68,12 +74,15 @@ export interface InvoiceRecord {
   createdAt: string;
 }
 
-/** One payment (positive cents) or refund (negative) in the append-only ledger. */
+/**
+ * One payment (positive cents) or refund (negative) in the append-only ledger. Method `credit`
+ * is the app moving money from the student's credit (a booking) or to it (a cancellation).
+ */
 export interface LedgerEntryRecord {
   invoiceId: string;
   entryId: string;
   amountCents: number;
-  method: ManualMethod;
+  method: LedgerMethod;
   note: string | null;
   recordedBy: string;
   recordedAt: string;
@@ -84,6 +93,34 @@ export type LedgerResult =
   | { kind: 'recorded' | 'replayed'; invoice: InvoiceRecord }
   | { kind: 'not-found' }
   | { kind: 'rejected'; reason: 'void' | 'more-than-paid' };
+
+/** A change to a student's credit: in from a cancellation, out to a booking or a refund. */
+export interface CreditEntryRecord {
+  entryId: string;
+  amountCents: number;
+  reason: 'cancellation' | 'booking' | 'refund';
+  invoiceId: string | null;
+  /** How a refund was paid back. */
+  method: ManualMethod | null;
+  note: string | null;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+/** Credit paid back to the student by hand; `entryId` makes a resend change nothing. */
+export interface CreditRefund {
+  entryId: string;
+  /** Positive: the amount paid back. */
+  amountCents: number;
+  method: ManualMethod;
+  note: string | null;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+export type CreditRefundResult =
+  | { kind: 'recorded' | 'replayed'; balanceCents: number }
+  | { kind: 'rejected'; reason: 'more-than-credit' };
 
 /** What happened to one attendance tick. */
 export interface TickOutcome {
@@ -148,6 +185,23 @@ export interface BookingStore {
   ): Promise<LedgerResult>;
   /** The user's payments and refunds, oldest first. */
   ledgerOf(tenantId: string, userId: string): Promise<LedgerEntryRecord[]>;
+  /** The user's credit balance and its history, oldest first. */
+  creditOf(
+    tenantId: string,
+    userId: string,
+  ): Promise<{ balanceCents: number; entries: CreditEntryRecord[] }>;
+  /**
+   * After the coach cancels a session, take it off each booked student's invoice and credit
+   * what they paid for it. Safe to run again: it settles only what is left.
+   */
+  settleCancelledSession(
+    tenantId: string,
+    classId: string,
+    slot: string,
+    now: string,
+  ): Promise<void>;
+  /** Pay credit back: the entry and the lower balance, both or neither. */
+  refundCredit(tenantId: string, userId: string, refund: CreditRefund): Promise<CreditRefundResult>;
   /** The user's own bookings, in start order. */
   bookingsOf(tenantId: string, userId: string): Promise<BookingRecord[]>;
   /** Everyone booked into one session. */

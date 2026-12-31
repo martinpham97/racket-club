@@ -155,6 +155,19 @@ export default {
       bank_transfer: 'Chuyển khoản ngân hàng',
       other: 'Khác',
     },
+    fromCredit: 'Trừ vào số dư',
+    toCredit: 'Chuyển vào số dư',
+    credit: {
+      title: 'Số dư',
+      balance: 'Số dư: {amount}',
+      explain:
+        'Tiền đã trả cho các buổi bị hủy. Số dư này sẽ được dùng cho các lần đặt lịch tiếp theo.',
+      reasons: {
+        cancellation: 'Buổi học bị hủy',
+        booking: 'Dùng cho một lần đặt lịch',
+        refund: 'Đã hoàn lại',
+      },
+    },
     admin: {
       title: 'Thanh toán: {name}',
       open: 'Thanh toán',
@@ -171,6 +184,9 @@ export default {
       moreThanPaid: 'Số này nhiều hơn số đã trả cho hóa đơn này.',
       void: 'Hóa đơn này đã bị hủy nên không nhận thanh toán.',
       failed: 'Không thành công. Vui lòng thử lại.',
+      refundCredit: 'Hoàn lại số dư',
+      creditRefunded: 'Đã hoàn lại số dư.',
+      moreThanCredit: 'Số tiền này lớn hơn số dư của học viên.',
     },
   },
   notifications: {
