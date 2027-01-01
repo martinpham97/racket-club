@@ -3,10 +3,13 @@ import {
   applyLedgerEntry,
   balanceDue,
   bookingInvoice,
+  cancelledSessionDescription,
   cancelSessionLine,
   checkBookingKind,
   creditToApply,
   type Invoice,
+  type InvoiceLine,
+  type InvoiceStatus,
   invoiceStatus,
   isOverdue,
   makeReference,
@@ -134,6 +137,7 @@ describe('the invoice a booking raises', () => {
         description: 'Beginners, whole term',
         amount: money(20000),
         source: { kind: 'term', ref: 'c1' },
+        sessions: sessions.length,
       },
     ]);
     expect(checkBookingKind(perTerm, 'single')).toEqual({ kind: 'rejected', reason: 'term-only' });
@@ -211,6 +215,83 @@ describe('cancelling a session on an invoice', () => {
     });
   });
 
+  describe('a session of a whole term', () => {
+    const term = (cents: number, sessions: number) => ({
+      description: 'Squad, whole term',
+      amount: money(cents),
+      source: { kind: 'term' as const, ref: 'c1' },
+      sessions,
+    });
+    const coach = (ref: string) => ({ description: `${ref}, cancelled` });
+
+    it('takes a share of the price off when the coach cancels it, and credits what was paid', () => {
+      const paid = {
+        lines: [term(10000, 4)],
+        totalCents: 10000,
+        paidCents: 10000,
+        status: 'paid' as const,
+      };
+      const after = cancelSessionLine(paid, 's1', coach('s1'));
+      expect(after).toMatchObject({
+        totalCents: 7500,
+        status: 'paid',
+        paidCents: 7500,
+        creditCents: 2500,
+      });
+      expect(after.kind === 'changed' && after.lines[1]).toEqual({
+        description: 's1, cancelled',
+        amount: money(-2500),
+        source: { kind: 'cancelled', ref: 's1' },
+      });
+    });
+
+    it('adds the shares up to the term price exactly, and voids it once all are cancelled', () => {
+      let inv: {
+        lines: InvoiceLine[];
+        totalCents: number;
+        paidCents: number;
+        status: InvoiceStatus;
+      } = { lines: [term(10000, 3)], totalCents: 10000, paidCents: 0, status: 'unpaid' };
+      const shares: number[] = [];
+      for (const ref of ['s1', 's2', 's3']) {
+        const next = cancelSessionLine(inv, ref, coach(ref));
+        if (next.kind !== 'changed') throw new Error('unchanged');
+        shares.push(inv.totalCents - next.totalCents);
+        inv = { ...inv, ...next };
+      }
+      expect(shares).toEqual([3333, 3333, 3334]);
+      expect(inv.status).toBe('void');
+    });
+
+    it('changes nothing when a student cancels, twice for one session, or on an old invoice', () => {
+      const inv = {
+        lines: [term(9000, 3)],
+        totalCents: 9000,
+        paidCents: 0,
+        status: 'unpaid' as const,
+      };
+      expect(cancelSessionLine(inv, 's1')).toEqual({ kind: 'unchanged' });
+      const once = cancelSessionLine(inv, 's1', coach('s1'));
+      if (once.kind !== 'changed') throw new Error('unchanged');
+      expect(cancelSessionLine({ ...inv, ...once }, 's1', coach('s1'))).toEqual({
+        kind: 'unchanged',
+      });
+      const { sessions: _, ...old } = term(9000, 3);
+      expect(cancelSessionLine({ ...inv, lines: [old] }, 's1', coach('s1'))).toEqual({
+        kind: 'unchanged',
+      });
+    });
+
+    it('names the cancelled session by its date in the class timezone', () => {
+      expect(
+        cancelledSessionDescription(
+          { name: { en: 'Squad' }, timeZone: 'Australia/Sydney' },
+          '2026-12-14T07:00:00.000Z',
+        ),
+      ).toBe('Squad, 2026-12-14, cancelled');
+    });
+  });
+
   it('applies as much credit as a new invoice needs, or all there is', () => {
     expect(creditToApply(1000, 2500)).toBe(1000);
     expect(creditToApply(4000, 2500)).toBe(2500);
@@ -225,17 +306,26 @@ describe('the payment ledger', () => {
     paidCents,
   });
 
-  it('moves an invoice through part paid, paid and overpaid, and back with refunds', () => {
+  it('moves an invoice through part paid and paid, and back with refunds', () => {
     expect(applyLedgerEntry(inv(), 2000)).toEqual({
       kind: 'applied',
       status: 'part_paid',
       paidCents: 2000,
+      creditCents: 0,
     });
     expect(applyLedgerEntry(inv('unpaid', 2000), 3000)).toMatchObject({ status: 'paid' });
-    expect(applyLedgerEntry(inv('unpaid', 5000), 1)).toMatchObject({ status: 'overpaid' });
     expect(applyLedgerEntry(inv('unpaid', 5000), -5000)).toMatchObject({
       status: 'unpaid',
       paidCents: 0,
+    });
+  });
+
+  it('turns a payment beyond the total into credit, leaving the invoice paid', () => {
+    expect(applyLedgerEntry(inv('unpaid', 4000), 1500)).toEqual({
+      kind: 'applied',
+      status: 'paid',
+      paidCents: 5000,
+      creditCents: 500,
     });
   });
 
@@ -245,6 +335,7 @@ describe('the payment ledger', () => {
       kind: 'applied',
       status: 'void',
       paidCents: 0,
+      creditCents: 0,
     });
     expect(applyLedgerEntry(inv('unpaid', 300), -301)).toEqual({
       kind: 'rejected',

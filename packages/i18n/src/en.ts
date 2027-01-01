@@ -156,6 +156,7 @@ export default {
       explain: 'Money paid for cancelled sessions. It pays for your next bookings.',
       reasons: {
         cancellation: 'Cancelled session',
+        overpayment: 'Paid more than the invoice',
         booking: 'Used on a booking',
         refund: 'Paid back',
       },

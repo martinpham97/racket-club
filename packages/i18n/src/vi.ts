@@ -164,6 +164,7 @@ export default {
         'Tiền đã trả cho các buổi bị hủy. Số dư này sẽ được dùng cho các lần đặt lịch tiếp theo.',
       reasons: {
         cancellation: 'Buổi học bị hủy',
+        overpayment: 'Trả nhiều hơn số tiền hóa đơn',
         booking: 'Dùng cho một lần đặt lịch',
         refund: 'Đã hoàn lại',
       },

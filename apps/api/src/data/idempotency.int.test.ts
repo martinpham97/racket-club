@@ -8,6 +8,9 @@ import { createDb } from './client';
 import { dynamoIdempotencyStore } from './idempotency';
 
 const db = createDb(localNames.table);
+// Far ahead: claims expire 7 days after this through the table's TTL, and the emulator sweeps
+// expired items, so a date in the past would let a 'done' claim vanish mid-test.
+const AT = '2099-12-01T00:00:00.000Z';
 
 function counterPlugin(id: string) {
   const runs: string[] = [];
@@ -27,7 +30,7 @@ function counterPlugin(id: string) {
 
 function setup() {
   const tenantId = `test-${randomUUID()}`;
-  const clock = fixedClock('2026-12-01T00:00:00.000Z');
+  const clock = fixedClock(AT);
   const a = counterPlugin('xp');
   const b = counterPlugin('coins');
   const registry = new PluginRegistry([a.plugin, b.plugin], '0.1.0');
@@ -69,7 +72,7 @@ describe('dynamoIdempotencyStore', () => {
 
   it('reruns a hook killed mid-run after its lease expires, to completion exactly once', async () => {
     const tenantId = `test-${randomUUID()}`;
-    const clock = fixedClock('2026-12-01T00:00:00.000Z');
+    const clock = fixedClock(AT);
     let runs = 0;
     let completed = 0;
     const plugin = definePlugin({
@@ -109,11 +112,7 @@ describe('dynamoIdempotencyStore', () => {
   });
 
   it('gives a failed hook back for the next delivery', async () => {
-    const store = dynamoIdempotencyStore(
-      db,
-      `test-${randomUUID()}`,
-      fixedClock('2026-12-01T00:00:00.000Z'),
-    );
+    const store = dynamoIdempotencyStore(db, `test-${randomUUID()}`, fixedClock(AT));
     expect(await store.claim('k')).toBe('claimed');
     await store.release('k');
     expect(await store.claim('k')).toBe('claimed');
@@ -123,12 +122,12 @@ describe('dynamoIdempotencyStore', () => {
 
   it('writes claims that expire through TTL', async () => {
     const tenantId = `test-${randomUUID()}`;
-    const store = dynamoIdempotencyStore(db, tenantId, fixedClock('2026-12-01T00:00:00.000Z'));
+    const store = dynamoIdempotencyStore(db, tenantId, fixedClock(AT));
     expect(await store.claim('k')).toBe('claimed');
     const { GetCommand } = await import('@aws-sdk/lib-dynamodb');
     const item = await db.client.send(
       new GetCommand({ TableName: db.table, Key: { pk: `T#${tenantId}#IDEMP#k`, sk: 'IDEMP' } }),
     );
-    expect(item.Item?.expiresAt).toBe(Date.parse('2026-12-08T00:00:00.000Z') / 1000);
+    expect(item.Item?.expiresAt).toBe(Date.parse('2099-12-08T00:00:00.000Z') / 1000);
   });
 });

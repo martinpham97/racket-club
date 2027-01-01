@@ -290,8 +290,13 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
             properties: {
               description: { type: 'string', required: true },
               amountCents: { type: 'number', required: true },
-              sourceKind: { type: ['session', 'term', 'plugin'] as const, required: true },
+              sourceKind: {
+                type: ['session', 'term', 'plugin', 'cancelled'] as const,
+                required: true,
+              },
               sourceRef: { type: 'string', required: true },
+              /** On a whole-term line: how many sessions it paid for. */
+              sessions: { type: 'number' },
             },
           },
         },
@@ -395,7 +400,7 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         entryId: { type: 'string', required: true, readOnly: true },
         amountCents: { type: 'number', required: true, readOnly: true },
         reason: {
-          type: ['cancellation', 'booking', 'refund'] as const,
+          type: ['cancellation', 'overpayment', 'booking', 'refund'] as const,
           required: true,
           readOnly: true,
         },

@@ -26,8 +26,9 @@ export type TxEntities = Parameters<Parameters<DataService['transaction']['write
 interface StoredLine {
   description: string;
   amountCents: number;
-  sourceKind: 'session' | 'term' | 'plugin';
+  sourceKind: 'session' | 'term' | 'plugin' | 'cancelled';
   sourceRef: string;
+  sessions?: number;
 }
 
 export const toStoredLines = (lines: InvoiceLine[]): StoredLine[] =>
@@ -36,6 +37,7 @@ export const toStoredLines = (lines: InvoiceLine[]): StoredLine[] =>
     amountCents: l.amount.cents,
     sourceKind: l.source.kind,
     sourceRef: l.source.ref,
+    ...(l.sessions !== undefined && { sessions: l.sessions }),
   }));
 
 export const fromStoredLines = (lines: StoredLine[], currency: string): InvoiceLine[] =>
@@ -43,6 +45,7 @@ export const fromStoredLines = (lines: StoredLine[], currency: string): InvoiceL
     description: l.description,
     amount: money(l.amountCents, currency),
     source: { kind: l.sourceKind, ref: l.sourceRef },
+    ...(l.sessions !== undefined && { sessions: l.sessions }),
   }));
 
 /**
@@ -146,6 +149,53 @@ export function invoiceWrites(
 }
 
 /**
+ * The writes that move money off an invoice onto the student's credit: a ledger entry taking it
+ * off the invoice, one on the credit ledger (both keyed by `entryId`, so a repeat fails rather
+ * than credit twice) and the balance. 3 writes.
+ */
+function creditWrites(
+  tx: TxEntities,
+  input: {
+    tenantId: string;
+    userId: string;
+    invoiceId: string;
+    entryId: string;
+    cents: number;
+    reason: 'cancellation' | 'overpayment';
+    now: string;
+  },
+): never[] {
+  const { tenantId, userId, invoiceId, entryId, cents, reason, now } = input;
+  return [
+    tx.ledgerEntry
+      .create({
+        tenantId,
+        userId,
+        invoiceId,
+        entryId,
+        amountCents: -cents,
+        method: 'credit',
+        recordedBy: SYSTEM,
+        recordedAt: now,
+      })
+      .commit(),
+    tx.creditEntry
+      .create({
+        tenantId,
+        userId,
+        entryId,
+        amountCents: cents,
+        reason,
+        invoiceId,
+        recordedBy: SYSTEM,
+        recordedAt: now,
+      })
+      .commit(),
+    tx.credit.upsert({ tenantId, userId }).add({ balanceCents: cents }).commit(),
+  ] as never[];
+}
+
+/**
  * The writes that take a cancelled session off its invoice (core cancelSessionLine): the invoice
  * on condition its version is the one read, and, for money paid for it, a ledger entry moving it
  * off the invoice, one on the credit ledger and the balance. Entry ids come from the booking, so
@@ -182,31 +232,15 @@ export function cancellationWrites(
       .where((a, op) => op.eq(a.version, invoice.version))
       .commit(),
     ...(credit > 0
-      ? [
-          tx.ledgerEntry
-            .create({
-              ...keys,
-              entryId: `cancel-${bookingId}`,
-              amountCents: -credit,
-              method: 'credit',
-              recordedBy: SYSTEM,
-              recordedAt: now,
-            })
-            .commit(),
-          tx.creditEntry
-            .create({
-              tenantId,
-              userId,
-              entryId: `cancel-${bookingId}`,
-              amountCents: credit,
-              reason: 'cancellation',
-              invoiceId: invoice.invoiceId,
-              recordedBy: SYSTEM,
-              recordedAt: now,
-            })
-            .commit(),
-          tx.credit.upsert({ tenantId, userId }).add({ balanceCents: credit }).commit(),
-        ]
+      ? creditWrites(tx, {
+          tenantId,
+          userId,
+          invoiceId: invoice.invoiceId,
+          entryId: `cancel-${bookingId}`,
+          cents: credit,
+          reason: 'cancellation',
+          now,
+        })
       : []),
   ] as never[];
 }
@@ -243,7 +277,8 @@ const MAX_ATTEMPTS = 8;
 /**
  * Record a payment or refund: the ledger entry (created on condition it doesn't exist) and the
  * invoice's new paid total and status (on condition its version is the one read) in one
- * transaction. An entry already recorded is a replay and changes nothing.
+ * transaction. An entry already recorded is a replay and changes nothing. A payment beyond the
+ * total moves the excess to the student's credit in the same write.
  */
 export async function recordLedgerEntry(
   data: DataService,
@@ -271,8 +306,7 @@ export async function recordLedgerEntry(
       entry.amountCents,
     );
     if (outcome.kind === 'rejected') return outcome;
-    const paidInFull = outcome.status === 'paid' || outcome.status === 'overpaid';
-    const paidAt = paidInFull ? (inv.paidAt ?? entry.recordedAt) : undefined;
+    const paidAt = settled(outcome.status) ? (inv.paidAt ?? entry.recordedAt) : undefined;
 
     const { canceled } = await data.transaction
       .write((tx) => [
@@ -298,6 +332,17 @@ export async function recordLedgerEntry(
               .add({ version: 1 })
               .where((a, op) => op.eq(a.version, inv.version))
         ).commit(),
+        ...(outcome.creditCents > 0
+          ? creditWrites(tx, {
+              tenantId,
+              userId,
+              invoiceId,
+              entryId: `over-${entryId}`,
+              cents: outcome.creditCents,
+              reason: 'overpayment',
+              now: entry.recordedAt,
+            })
+          : []),
       ])
       .go();
     if (!canceled) {

@@ -46,7 +46,7 @@ export interface CreditView {
   entries: Array<{
     entryId: string;
     amountCents: number;
-    reason: 'cancellation' | 'booking' | 'refund';
+    reason: 'cancellation' | 'overpayment' | 'booking' | 'refund';
     method: ManualMethod | null;
     recordedAt: string;
     note?: string | null;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cancelSessionLine } from '@racket-club/core';
+import { cancelledSessionDescription, cancelSessionLine } from '@racket-club/core';
 import type { InvoiceDraft, PromotionInvoice } from '../booking-store';
 import type { DataService } from './entities';
 import { sessionIdOf } from './entities';
@@ -184,7 +184,11 @@ async function queueOf(data: DataService, tenantId: string, sessionId: string) {
 type Waiter = Awaited<ReturnType<typeof queueOf>>[number];
 
 /** What cancelling `sessionId` does to the invoice its booking raised (core cancelSessionLine). */
-const billingOnCancel = (invoice: InvoiceItem, sessionId: string) =>
+const billingOnCancel = (
+  invoice: InvoiceItem,
+  sessionId: string,
+  coachCancel?: { description: string },
+) =>
   cancelSessionLine(
     {
       lines: fromStoredLines(invoice.lines, invoice.currency),
@@ -193,6 +197,7 @@ const billingOnCancel = (invoice: InvoiceItem, sessionId: string) =>
       totalCents: invoice.totalCents,
     },
     sessionId,
+    coachCancel,
   );
 
 /**
@@ -207,15 +212,25 @@ export async function settleCancelledSession(
 ) {
   const { tenantId, classId, slot, now } = input;
   const sessionId = sessionIdOf(classId, slot);
-  const bookings = await rosterOf(data, tenantId, classId, slot);
+  const [bookings, cls] = await Promise.all([
+    rosterOf(data, tenantId, classId, slot),
+    data.entities.class.get({ tenantId, classId }).go(),
+  ]);
+  if (!cls.data) return;
+  const className = { en: cls.data.name };
+  const timeZone = cls.data.timeZone;
   for (const booking of bookings) {
+    // The coach called it off: a whole term's student gets that session's share back too.
+    const coachCancel = {
+      description: cancelledSessionDescription({ name: className, timeZone }, booking.startsAt),
+    };
     const { userId, invoiceId } = booking;
     if (!invoiceId) continue;
     for (let attempt = 1; ; attempt++) {
       const invoice = (
         await data.entities.invoice.get({ tenantId, userId, invoiceId }).go({ consistent: true })
       ).data;
-      const billing = invoice ? billingOnCancel(invoice, sessionId) : null;
+      const billing = invoice ? billingOnCancel(invoice, sessionId, coachCancel) : null;
       if (!invoice || billing?.kind !== 'changed') break;
       const { canceled } = await data.transaction
         .write((tx) =>
