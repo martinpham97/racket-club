@@ -13,8 +13,12 @@ export type PaymentMethod =
 
 export interface InvoiceLine {
   description: string;
+  /** Negative for a `cancelled` line: a term session the coach called off, taken off the price. */
   amount: Money;
-  source: { kind: 'session' | 'term' | 'plugin'; ref: string };
+  /** `cancelled`: ref is the session. */
+  source: { kind: 'session' | 'term' | 'plugin' | 'cancelled'; ref: string };
+  /** On a whole-term line: how many sessions it paid for, to work out one session's share. */
+  sessions?: number;
 }
 
 export interface PaymentEntry {
@@ -117,12 +121,19 @@ export function parseLedgerForm(input: unknown): LedgerFormResult {
 }
 
 export type LedgerOutcome =
-  | { kind: 'applied'; status: InvoiceStatus; paidCents: number }
+  | {
+      kind: 'applied';
+      status: InvoiceStatus;
+      paidCents: number;
+      /** Paid beyond the total: it goes to the student's credit rather than stay on the invoice. */
+      creditCents: number;
+    }
   | { kind: 'rejected'; reason: 'void' | 'more-than-paid' };
 
 /**
  * An invoice after one ledger entry: a payment (positive cents) or a refund (negative). A void
  * invoice takes no payments but can still refund what was paid; nobody refunds more than that.
+ * Anything paid beyond the total becomes credit, so the invoice itself ends up paid.
  */
 export function applyLedgerEntry(
   inv: { status: InvoiceStatus; totalCents: number; paidCents: number },
@@ -131,8 +142,14 @@ export function applyLedgerEntry(
   if (inv.status === 'void' && cents > 0) return { kind: 'rejected', reason: 'void' };
   const paidCents = inv.paidCents + cents;
   if (paidCents < 0) return { kind: 'rejected', reason: 'more-than-paid' };
-  const status = inv.status === 'void' ? 'void' : statusFor(inv.totalCents, paidCents);
-  return { kind: 'applied', status, paidCents };
+  if (inv.status === 'void') return { kind: 'applied', status: 'void', paidCents, creditCents: 0 };
+  const creditCents = Math.max(0, paidCents - inv.totalCents);
+  return {
+    kind: 'applied',
+    status: statusFor(inv.totalCents, paidCents - creditCents),
+    paidCents: paidCents - creditCents,
+    creditCents,
+  };
 }
 
 export function isOverdue(inv: Invoice, now: Date): boolean {
@@ -217,6 +234,7 @@ export function bookingInvoice(
             description: `${cls.name.en}, whole term`,
             amount: money(cls.price.cents, currency),
             source: { kind: 'term', ref: cls.classId },
+            sessions: sessions.length,
           },
         ]
       : sessions.map((s) => {
@@ -264,31 +282,33 @@ export type SessionCancelBilling =
     };
 
 /**
- * What a cancelled session does to its invoice: its line comes off, and an invoice with nothing
- * left is voided. Money paid beyond the new total (all of it, if voided) becomes credit, used up
- * by later bookings, so a paid booking that is cancelled is never lost. A whole-term line stays:
- * a term is not sold by the session.
+ * What a cancelled session does to its invoice. A session's line comes off; a session of a whole
+ * term the coach cancels (`coachCancel`) takes its share of the term price off, as a negative
+ * `cancelled` line. A student cancelling a term session changes nothing: a term is not sold by
+ * the session. An invoice with nothing left to pay for is voided. Money paid beyond the new total
+ * (all of it, if voided) becomes credit, used up by later bookings.
  */
 export function cancelSessionLine(
   inv: { lines: InvoiceLine[]; status: InvoiceStatus; paidCents: number; totalCents: number },
   sessionId: string,
+  coachCancel?: { description: string },
 ): SessionCancelBilling {
   if (inv.status === 'void') return { kind: 'unchanged' };
-  const lines = inv.lines.filter(
-    (l) => !(l.source.kind === 'session' && l.source.ref === sessionId),
-  );
-  if (lines.length === inv.lines.length) return { kind: 'unchanged' };
-  if (lines.length === 0) {
+  const lines = withoutSession(inv.lines, sessionId, coachCancel);
+  if (!lines) return { kind: 'unchanged' };
+  const totalCents = lines.reduce((sum, l) => sum + l.amount.cents, 0);
+  const priced = lines.some((l) => l.source.kind !== 'cancelled');
+  if (!priced || totalCents <= 0) {
     return {
       kind: 'changed',
-      lines: inv.lines,
-      totalCents: inv.totalCents,
+      // A void invoice keeps what it was for on record.
+      lines: priced ? lines : inv.lines,
+      totalCents: priced ? totalCents : inv.totalCents,
       status: 'void',
       paidCents: 0,
       creditCents: inv.paidCents,
     };
   }
-  const totalCents = lines.reduce((sum, l) => sum + l.amount.cents, 0);
   const creditCents = Math.max(0, inv.paidCents - totalCents);
   const paidCents = inv.paidCents - creditCents;
   return {
@@ -299,6 +319,43 @@ export function cancelSessionLine(
     paidCents,
     creditCents,
   };
+}
+
+/** The invoice's lines once `sessionId` is cancelled, or null if that changes nothing. */
+function withoutSession(
+  lines: InvoiceLine[],
+  sessionId: string,
+  coachCancel?: { description: string },
+): InvoiceLine[] | null {
+  const kept = lines.filter((l) => !(l.source.kind === 'session' && l.source.ref === sessionId));
+  if (kept.length < lines.length) return kept;
+  const term = lines.find((l) => l.source.kind === 'term');
+  const n = term?.sessions ?? 0;
+  const done = lines.filter((l) => l.source.kind === 'cancelled');
+  if (!coachCancel || !term || done.some((l) => l.source.ref === sessionId) || done.length >= n) {
+    return null;
+  }
+  // The k-th cancelled session's share, so that all n shares add up to the term price exactly.
+  const k = done.length + 1;
+  const share =
+    Math.floor((term.amount.cents * k) / n) - Math.floor((term.amount.cents * (k - 1)) / n);
+  return [
+    ...lines,
+    {
+      description: coachCancel.description,
+      amount: money(-share, term.amount.currency),
+      source: { kind: 'cancelled', ref: sessionId },
+    },
+  ];
+}
+
+/** The line text for a term session the coach cancelled, in the class's timezone. */
+export function cancelledSessionDescription(
+  cls: { name: { en: string }; timeZone: string },
+  startsAt: string,
+): string {
+  const day = toLocal(new Date(startsAt), cls.timeZone);
+  return `${cls.name.en}, ${formatLocalDate(day)}, cancelled`;
 }
 
 /** Credit a new invoice takes from the student's balance: as much as it needs, or all there is. */

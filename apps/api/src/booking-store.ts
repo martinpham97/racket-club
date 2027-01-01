@@ -94,11 +94,14 @@ export type LedgerResult =
   | { kind: 'not-found' }
   | { kind: 'rejected'; reason: 'void' | 'more-than-paid' };
 
-/** A change to a student's credit: in from a cancellation, out to a booking or a refund. */
+/**
+ * A change to a student's credit: in from a cancellation or an overpayment, out to a booking or
+ * a refund.
+ */
 export interface CreditEntryRecord {
   entryId: string;
   amountCents: number;
-  reason: 'cancellation' | 'booking' | 'refund';
+  reason: 'cancellation' | 'overpayment' | 'booking' | 'refund';
   invoiceId: string | null;
   /** How a refund was paid back. */
   method: ManualMethod | null;

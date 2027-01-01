@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   applyLedgerEntry,
   type ClassTemplate,
+  cancelledSessionDescription,
   cancelSessionLine,
   creditToApply,
   formatLocalDate,
@@ -250,17 +251,51 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
     }
     return { invoiceId: draft.invoiceId, reference };
   };
+  /** Move money paid on an invoice to the student's credit, as the DynamoDB store does. */
+  const toCredit = (
+    k: string,
+    move: {
+      invoiceId: string;
+      entryId: string;
+      cents: number;
+      reason: 'cancellation' | 'overpayment';
+      now: string;
+    },
+  ) => {
+    const credit = creditFor(k);
+    credit.balanceCents += move.cents;
+    credit.entries.push({
+      entryId: move.entryId,
+      amountCents: move.cents,
+      reason: move.reason,
+      invoiceId: move.invoiceId,
+      method: null,
+      note: null,
+      recordedBy: SYSTEM,
+      recordedAt: move.now,
+    });
+    addLedger(k, {
+      invoiceId: move.invoiceId,
+      entryId: move.entryId,
+      amountCents: -move.cents,
+      method: 'credit',
+      note: null,
+      recordedBy: SYSTEM,
+      recordedAt: move.now,
+    });
+  };
   /** Take a cancelled session off the invoice its booking raised, crediting what was paid. */
   const settle = (
     tenantId: string,
     s: SessionRecord,
     booking: BookingRecord,
     now: string,
+    coachCancel?: { description: string },
   ): void => {
     const k = `${tenantId}#${booking.userId}`;
     const invoiceId = invoiceOfBooking.get(`${tenantId}#${s.sessionId}#${booking.userId}`);
     const inv = invoices.get(k)?.find((i) => i.invoiceId === invoiceId);
-    const billing = inv ? cancelSessionLine(inv, s.sessionId) : null;
+    const billing = inv ? cancelSessionLine(inv, s.sessionId, coachCancel) : null;
     if (!inv || billing?.kind !== 'changed') return;
     Object.assign(inv, {
       lines: billing.lines,
@@ -270,26 +305,12 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       paidAt: settled(billing.status) ? (inv.paidAt ?? now) : null,
     });
     if (billing.creditCents === 0) return;
-    const credit = creditFor(k);
-    credit.balanceCents += billing.creditCents;
-    credit.entries.push({
+    toCredit(k, {
+      invoiceId: inv.invoiceId,
       entryId: `cancel-${booking.bookingId}`,
-      amountCents: billing.creditCents,
+      cents: billing.creditCents,
       reason: 'cancellation',
-      invoiceId: inv.invoiceId,
-      method: null,
-      note: null,
-      recordedBy: SYSTEM,
-      recordedAt: now,
-    });
-    addLedger(k, {
-      invoiceId: inv.invoiceId,
-      entryId: `cancel-${booking.bookingId}`,
-      amountCents: -billing.creditCents,
-      method: 'credit',
-      note: null,
-      recordedBy: SYSTEM,
-      recordedAt: now,
+      now,
     });
   };
   // tenant#sessionId -> userId -> joinedAt
@@ -544,11 +565,19 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       if (entries.some(same)) return { kind: 'replayed', invoice: structuredClone(inv) };
       const outcome = applyLedgerEntry(inv, entry.amountCents);
       if (outcome.kind === 'rejected') return outcome;
-      const paidInFull = outcome.status === 'paid' || outcome.status === 'overpaid';
       inv.status = outcome.status;
       inv.paidCents = outcome.paidCents;
-      inv.paidAt = paidInFull ? (inv.paidAt ?? entry.recordedAt) : null;
+      inv.paidAt = settled(outcome.status) ? (inv.paidAt ?? entry.recordedAt) : null;
       addLedger(k, structuredClone(entry));
+      if (outcome.creditCents > 0) {
+        toCredit(k, {
+          invoiceId: inv.invoiceId,
+          entryId: `over-${entry.entryId}`,
+          cents: outcome.creditCents,
+          reason: 'overpayment',
+          now: entry.recordedAt,
+        });
+      }
       return { kind: 'recorded', invoice: structuredClone(inv) };
     },
     async creditOf(tenantId, userId) {
@@ -573,8 +602,13 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
     },
     async settleCancelledSession(tenantId, classId, slot, now) {
       const s = find(tenantId, classId, slot);
-      if (!s) return;
-      for (const booking of rosterOf(tenantId, s).values()) settle(tenantId, s, booking, now);
+      const cls = classes.get(key(tenantId, classId));
+      if (!s || !cls) return;
+      for (const booking of rosterOf(tenantId, s).values()) {
+        settle(tenantId, s, booking, now, {
+          description: cancelledSessionDescription(cls, booking.startsAt),
+        });
+      }
     },
     async ledgerOf(tenantId, userId) {
       return structuredClone(ledger.get(`${tenantId}#${userId}`) ?? []);

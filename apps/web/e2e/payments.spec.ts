@@ -90,6 +90,8 @@ test('the coach records part payments and a refund, and the student sees the bal
   await invoice.getByLabel('Method').selectOption({ label: 'Bank transfer' });
   await invoice.getByRole('button', { name: 'Record payment' }).click();
   await expect(invoice).toContainText('Paid');
+  // Nothing is owed now, so the saved response clears the amount: wait for it before typing.
+  await expect(invoice.getByLabel('Amount')).toHaveValue('');
   await invoice.getByLabel('Amount').fill('5');
   await invoice.getByRole('button', { name: 'Record refund' }).click();
   await expect(invoice.getByRole('status')).toHaveText('Refund recorded.');

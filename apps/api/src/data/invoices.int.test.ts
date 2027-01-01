@@ -304,6 +304,25 @@ describe('the payments ledger', () => {
     expect(await bookings.ledgerOf(tenantId, 'linh')).toHaveLength(5);
   });
 
+  it('moves what payments made at the same time pay beyond the total to credit', async () => {
+    const { tenantId, invoiceId } = await invoiceFor('linh');
+    await Promise.all(
+      ['a', 'b'].map((id) =>
+        bookings.recordLedgerEntry(tenantId, 'linh', entry(`e-${id}`, invoiceId, 3000)),
+      ),
+    );
+    expect((await bookings.invoicesOf(tenantId, 'linh'))[0]).toMatchObject({
+      status: 'paid',
+      paidCents: 5000,
+    });
+    expect(await bookings.creditOf(tenantId, 'linh')).toMatchObject({
+      balanceCents: 1000,
+      entries: [{ reason: 'overpayment', amountCents: 1000, invoiceId }],
+    });
+    const ledger = await bookings.ledgerOf(tenantId, 'linh');
+    expect(ledger.reduce((sum, e) => sum + e.amountCents, 0)).toBe(5000);
+  });
+
   it('keeps refunds in the ledger and takes the invoice back below paid', async () => {
     const { tenantId, invoiceId } = await invoiceFor('linh');
     await bookings.recordLedgerEntry(tenantId, 'linh', entry('e-1', invoiceId, 5000));
@@ -408,6 +427,34 @@ describe('credit', () => {
     });
     expect(await bookings.invoicesOf(c.tenantId, 'sam')).toMatchObject([{ status: 'void' }]);
     expect((await bookings.creditOf(c.tenantId, 'sam')).balanceCents).toBe(0);
+  });
+
+  it("credits a whole term's share for a session the coach cancels, once", async () => {
+    const c = await classWith(5, 'term');
+    await c.book('linh', c.sessions);
+    const [inv] = await bookings.invoicesOf(c.tenantId, 'linh');
+    await bookings.recordLedgerEntry(c.tenantId, 'linh', payment(inv?.invoiceId as string, 9000));
+    const [first] = c.sessions as [(typeof c.sessions)[0]];
+    await schedule.cancelSession(c.tenantId, c.classId, first.slot);
+    await Promise.all([
+      bookings.settleCancelledSession(c.tenantId, c.classId, first.slot, now),
+      bookings.settleCancelledSession(c.tenantId, c.classId, first.slot, now),
+    ]);
+    // Four sessions at $90 the term: one is $22.50.
+    expect((await bookings.invoicesOf(c.tenantId, 'linh'))[0]).toMatchObject({
+      status: 'paid',
+      totalCents: 6750,
+      paidCents: 6750,
+      lines: [
+        { source: { kind: 'term' }, sessions: 4 },
+        {
+          description: 'Beginners, 2026-12-07, cancelled',
+          amount: { cents: -2250 },
+          source: { kind: 'cancelled', ref: first.sessionId },
+        },
+      ],
+    });
+    expect((await bookings.creditOf(c.tenantId, 'linh')).balanceCents).toBe(2250);
   });
 
   it('pays credit back once, and never more than there is', async () => {

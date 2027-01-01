@@ -719,18 +719,21 @@ describe('booking', () => {
       expect(again.status).toBe(200);
       expect(await again.json()).toMatchObject({ paidCents: 4000 });
 
-      // The rest by bank transfer settles it, a cent too many overpays it.
+      // The rest by bank transfer settles it; a cent too many goes to credit.
       const rest = await pay(owner, 'payments', 'entry-0002', 8500, { method: 'bank_transfer' });
       expect(await rest.json()).toMatchObject({ status: 'paid', paidCents: 12_500 });
       expect(await (await pay(owner, 'payments', 'entry-0003', 1)).json()).toMatchObject({
-        status: 'overpaid',
+        status: 'paid',
+        paidCents: 12_500,
       });
+      const credit = await (await t.send(linh, 'GET', '/me/credit')).json();
+      expect(credit).toMatchObject({ balanceCents: 1, entries: [{ reason: 'overpayment' }] });
 
       // Only the coach refunds, and never more than was paid.
       expect((await pay(staff, 'refunds', 'entry-0004', 1)).status).toBe(403);
-      const tooMuch = await pay(owner, 'refunds', 'entry-0004', 12_502);
+      const tooMuch = await pay(owner, 'refunds', 'entry-0004', 12_501);
       expect(await tooMuch.json()).toEqual({ error: 'more-than-paid' });
-      expect(await (await pay(owner, 'refunds', 'entry-0005', 2501)).json()).toMatchObject({
+      expect(await (await pay(owner, 'refunds', 'entry-0005', 2500)).json()).toMatchObject({
         status: 'part_paid',
         paidCents: 10_000,
       });
@@ -753,7 +756,8 @@ describe('booking', () => {
         },
         expect.objectContaining({ entryId: 'entry-0002', method: 'bank_transfer' }),
         expect.objectContaining({ entryId: 'entry-0003' }),
-        expect.objectContaining({ entryId: 'entry-0005', amountCents: -2501 }),
+        expect.objectContaining({ entryId: 'over-entry-0003', amountCents: -1, method: 'credit' }),
+        expect.objectContaining({ entryId: 'entry-0005', amountCents: -2500 }),
       ]);
 
       const view = await t.send(staff, 'GET', '/admin/students/linh/invoices');
@@ -935,6 +939,38 @@ describe('booking', () => {
       const again = await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
       expect(await again.json()).toEqual({ error: 'already-booked' });
       expect(await invoices(t, linh)).toMatchObject([{ status: 'unpaid', totalCents: 9000 }]);
+    });
+
+    it("credits a term student that session's share when the coach cancels it", async () => {
+      const t = await setup(5);
+      await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {
+        price: { cents: 9000, per: 'term' },
+      });
+      const linh = person('linh');
+      await t.send(linh, 'POST', '/bookings/term', { classId: t.classId });
+      const [inv] = (await invoices(t, linh)) as Array<Invoice & { invoiceId: string }>;
+      const n = t.slots.length;
+      await t.send(owner, 'POST', `/admin/students/linh/invoices/${inv?.invoiceId}/payments`, {
+        entryId: 'entry-0001',
+        amountCents: 9000,
+        method: 'cash',
+      });
+      const [, second] = t.slots as [string, string];
+      const url = `/admin/classes/${t.classId}/sessions/${encodeURIComponent(second)}/cancel`;
+      expect((await t.send(owner, 'POST', url)).status).toBe(200);
+      await t.send(owner, 'POST', url); // a repeat credits nothing more
+
+      const share = Math.floor(9000 / n);
+      expect((await invoices(t, linh))[0]).toMatchObject({
+        status: 'paid',
+        totalCents: 9000 - share,
+        lines: [
+          { description: 'Beginners, whole term' },
+          { description: expect.stringMatching(/^Beginners, \d{4}-\d{2}-\d{2}, cancelled$/) },
+        ],
+      });
+      const credit = await (await t.send(linh, 'GET', '/me/credit')).json();
+      expect(credit).toMatchObject({ balanceCents: share, entries: [{ reason: 'cancellation' }] });
     });
 
     it('bills the student who gets a seat from the waitlist, and nothing for a free class', async () => {
