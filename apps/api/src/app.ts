@@ -274,6 +274,20 @@ export function createApp(deps: AppDeps) {
     return () => draftInvoice(prefix, cls, [session], 'single');
   };
 
+  /** The student's packs ready to use (paid, sessions left, not expired), soonest to expire first. */
+  const usablePacks = async (tenantId: string, userId: string) => {
+    const [held, invoices] = await Promise.all([
+      deps.bookings.packsOf(tenantId, userId),
+      deps.bookings.invoicesOf(tenantId, userId),
+    ]);
+    const paid = new Set(invoices.filter((i) => i.status === 'paid').map((i) => i.invoiceId));
+    const now = clock.now();
+    return held
+      .filter((h) => packState(h, paid.has(h.invoiceId), now) === 'active')
+      .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt))
+      .map((h) => ({ holdingId: h.holdingId, invoiceId: h.invoiceId }));
+  };
+
   /** Why a student can't book right now, if they can't: approval comes before anything else. */
   const mayBook = async (c: Parameters<typeof profileOf>[0]) => {
     const { profile } = await profileOf(c);
@@ -297,14 +311,25 @@ export function createApp(deps: AppDeps) {
     const check = checkBooking(session, clock.now(), rules);
     if (check.kind === 'rejected') return c.json({ error: check.reason }, 409);
 
+    const userId = (c.get('user') as AuthUser).id;
+    const now = clock.now().toISOString();
+    const seat = () => [{ ...session, bookingId: randomUUID() }];
+    // A paid class takes a session from the student's pack that expires first; if each one is
+    // used up (or refunded) by the time it is written, it is invoiced after all.
+    const packs = found.class.price.cents > 0 ? await usablePacks(tenantId, userId) : [];
+    for (const pack of packs) {
+      const result = await deps.bookings.book(tenantId, userId, seat(), now, null, pack);
+      if (result.kind === 'booked') return c.json({ ...result, pack: pack.holdingId }, 201);
+      if (result.reason !== 'pack-unavailable') return c.json({ error: result.reason }, 409);
+    }
     const result = await deps.bookings.book(
       tenantId,
-      (c.get('user') as AuthUser).id,
-      [{ ...session, bookingId: randomUUID() }],
-      clock.now().toISOString(),
+      userId,
+      seat(),
+      now,
       draftInvoice(await prefixFor(tenantId), found.class, [session], 'single'),
     );
-    if (result.kind === 'booked') return c.json(result, 201);
+    if (result.kind === 'booked') return c.json({ ...result, pack: null }, 201);
     return c.json({ error: result.reason }, 409);
   });
 

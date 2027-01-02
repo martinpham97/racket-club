@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { as, coach, newStudent, signIn } from './helpers';
+import { as, coach, createClass, newStudent, signIn } from './helpers';
 
 test('the coach sells a class pack; the student buys it and can use it once paid', async ({
   browser,
@@ -42,4 +42,15 @@ test('the coach sells a class pack; the student buys it and can use it once paid
   expect(paid.status()).toBe(201);
   await page.reload();
   await expect(mine).toContainText('Ready to use');
+
+  // Booking now takes a session from the pack, not a new invoice.
+  const className = `Squad ${randomUUID().slice(0, 8)}`;
+  await createClass(page.request, className, 12);
+  await page.goto('/sessions');
+  const card = page.getByTestId('session-card').filter({ hasText: className }).first();
+  await card.getByRole('button', { name: 'Book' }).click();
+  await expect(page.getByText('Booked with a session from your class pack.')).toBeVisible();
+  await page.goto('/payments');
+  await expect(mine).toContainText('9 of 10 sessions left');
+  await expect(page.getByTestId('invoice')).toHaveCount(1);
 });

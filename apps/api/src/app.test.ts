@@ -977,6 +977,63 @@ describe('booking', () => {
       expect((await packs()).mine[0]?.state).toBe('expired');
     });
 
+    it('books with a session from a paid pack, and gives it back on a cancel', async () => {
+      const t = await setup();
+      const linh = person('linh');
+      const [first, second, third] = t.slots as [string, string, string];
+      const created = await t.send(owner, 'POST', '/admin/packs', {
+        name: { en: 'Two pack' },
+        sessions: 2,
+        priceCents: 4500,
+        validityDays: 30,
+      });
+      const { packId } = (await created.json()) as { packId: string };
+      const bought = await t.send(linh, 'POST', `/packs/${packId}/buy`, {
+        holdingId: 'holding-0001',
+      });
+      const { invoice } = (await bought.json()) as { invoice: { invoiceId: string } };
+      const left = async () =>
+        (
+          (await (await t.send(linh, 'GET', '/packs')).json()) as {
+            mine: Array<{ sessionsLeft: number }>;
+          }
+        ).mine[0]?.sessionsLeft;
+
+      // Not paid yet: the booking is invoiced as usual.
+      expect(await (await t.book(linh, first)).json()).toMatchObject({ pack: null });
+      await t.cancel(linh, first);
+      const pay = (entryId: string, amountCents: number, kind = 'payments') =>
+        t.send(owner, 'POST', `/admin/students/linh/invoices/${invoice.invoiceId}/${kind}`, {
+          entryId,
+          amountCents,
+          method: 'cash',
+        });
+      await pay('entry-0001', 4500);
+
+      const count = (await invoices(t, linh)).length;
+      const booked = await t.book(linh, first);
+      expect([booked.status, await booked.json()]).toEqual([
+        201,
+        expect.objectContaining({ pack: 'holding-0001', invoice: null }),
+      ]);
+      expect(await invoices(t, linh)).toHaveLength(count);
+      expect(await left()).toBe(1);
+      await t.cancel(linh, first);
+      expect(await left()).toBe(2);
+
+      // The coach cancelling gives it back too, once.
+      await t.book(linh, second);
+      const url = `/admin/classes/${t.classId}/sessions/${encodeURIComponent(second)}/cancel`;
+      await t.send(owner, 'POST', url);
+      await t.send(owner, 'POST', url);
+      expect(await left()).toBe(2);
+
+      // A refund takes the pack's invoice below paid: the pack waits, and booking is invoiced.
+      await pay('entry-0002', 100, 'refunds');
+      expect(await (await t.book(linh, third)).json()).toMatchObject({ pack: null });
+      expect(await left()).toBe(2);
+    });
+
     it('sells a class priced per term by the whole term only, once', async () => {
       const t = await setup(5);
       await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {

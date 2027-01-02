@@ -197,6 +197,19 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
   // tenant#packId -> pack; tenant#userId -> packs bought
   const packs = new Map<string, PackRecord>();
   const holdings = new Map<string, PackHoldingRecord[]>();
+  // tenant#sessionId#userId -> the pack that booking took a session from (gone once returned)
+  const packOfBooking = new Map<string, string>();
+  const holdingOf = (tenantId: string, userId: string, holdingId: string) =>
+    holdings.get(`${tenantId}#${userId}`)?.find((h) => h.holdingId === holdingId);
+  /** Give a cancelled booking's session back to its pack, once. */
+  const returnToPack = (tenantId: string, s: SessionRecord, userId: string) => {
+    const k = `${tenantId}#${s.sessionId}#${userId}`;
+    const holdingId = packOfBooking.get(k);
+    const holding = holdingId && holdingOf(tenantId, userId, holdingId);
+    if (!holding) return;
+    holding.sessionsLeft += 1;
+    packOfBooking.delete(k);
+  };
   // tenant#userId -> credit balance and its ledger
   const credits = new Map<string, { balanceCents: number; entries: CreditEntryRecord[] }>();
   const creditFor = (k: string) => {
@@ -471,9 +484,12 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       return { kind: 'added', session: structuredClone(session) };
     },
 
-    async book(tenantId, userId, seats, createdAt, invoice) {
+    async book(tenantId, userId, seats, createdAt, invoice, pack) {
       if (seats.length === 0 || seats.length > MAX_SEATS) {
         throw new Error(`A booking takes 1 to ${MAX_SEATS} seats, not ${seats.length}`);
+      }
+      if (pack && (invoice || seats.length !== 1)) {
+        throw new Error('A pack pays for one seat, and no invoice goes with it');
       }
       for (const seat of seats) {
         const where = { classId: seat.classId, slot: seat.slot };
@@ -483,6 +499,29 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         if (rosterOf(tenantId, s).has(userId)) {
           return { kind: 'rejected', reason: 'already-booked', ...where };
         }
+      }
+      if (pack) {
+        const holding = holdingOf(tenantId, userId, pack.holdingId);
+        const inv = invoices
+          .get(`${tenantId}#${userId}`)
+          ?.find((i) => i.invoiceId === pack.invoiceId);
+        const seat = seats[0] as (typeof seats)[0];
+        if (
+          !holding ||
+          holding.sessionsLeft <= 0 ||
+          holding.expiresAt <= createdAt ||
+          inv?.status !== 'paid'
+        ) {
+          return {
+            kind: 'rejected',
+            reason: 'pack-unavailable',
+            classId: seat.classId,
+            slot: seat.slot,
+          };
+        }
+        holding.sessionsLeft -= 1;
+        const s = find(tenantId, seat.classId, seat.slot) as SessionRecord;
+        packOfBooking.set(`${tenantId}#${s.sessionId}#${userId}`, pack.holdingId);
       }
       return {
         kind: 'booked',
@@ -515,6 +554,7 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       if (!s || !booking) return { kind: 'rejected', reason: 'not-booked' };
       if (booking.sessionCancelled) return { kind: 'rejected', reason: 'session-cancelled' };
       rosterOf(tenantId, s).delete(userId);
+      returnToPack(tenantId, s, userId);
       settle(tenantId, s, booking, now);
       const promoted = promoteFirst(tenantId, s, now, promotionInvoice);
       if (!promoted) s.booked -= 1;
@@ -675,6 +715,7 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
       const cls = classes.get(key(tenantId, classId));
       if (!s || !cls) return;
       for (const booking of rosterOf(tenantId, s).values()) {
+        returnToPack(tenantId, s, booking.userId);
         settle(tenantId, s, booking, now, {
           description: cancelledSessionDescription(cls, booking.startsAt),
         });

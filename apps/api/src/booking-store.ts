@@ -55,6 +55,13 @@ export interface InvoiceDraft {
   dueAt: string;
 }
 
+/** A session taken from the student's class pack, instead of an invoice. */
+export interface PackUse {
+  holdingId: string;
+  /** The pack's invoice: it must be paid for the pack to be used. */
+  invoiceId: string;
+}
+
 /** Builds the invoice for a student promoted from the waitlist; null for a free class. */
 export type PromotionInvoice = (userId: string) => InvoiceDraft | null;
 
@@ -171,6 +178,8 @@ export interface BookingStore {
     seats: Seat[],
     createdAt: string,
     invoice: InvoiceDraft | null,
+    /** Pay with a session of this pack instead (one seat only, and no invoice). */
+    pack?: PackUse | null,
   ): Promise<BookSeatsResult>;
   /**
    * Give a seat back; the caller has checked the cut-off. If anyone is waiting, the first of

@@ -199,8 +199,12 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
         venue: { type: 'string' },
         /** Set when the coach cancels the session; the booking is kept for invoices. */
         sessionCancelled: { type: 'boolean', required: true, default: false },
-        /** The invoice this booking raised (none for a free class). */
+        /** The invoice this booking raised (none for a free class or one paid with a pack). */
         invoiceId: { type: 'string' },
+        /** The student's class pack this booking took a session from. */
+        packHoldingId: { type: 'string', readOnly: true },
+        /** The session went back to the pack after the coach cancelled (so only once). */
+        packReturned: { type: 'boolean' },
         /** A seat given from the waitlist (the stream adds booking.promoted). */
         fromWaitlist: { type: 'boolean' },
         /** Ticked present (true) or absent (false) by the coach; unset until then. */

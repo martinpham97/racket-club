@@ -88,6 +88,7 @@ export default {
     termHint: 'Tất cả các buổi còn mở của lớp. Nếu có buổi đã đầy, sẽ không đặt buổi nào.',
     bookTerm: 'Đặt cả học kỳ',
     bookedMessage: 'Đã đặt chỗ. Bạn có thể xem trong Lịch đã đặt.',
+    bookedWithPackMessage: 'Đã đặt chỗ bằng một buổi trong gói của bạn.',
     termBookedMessage: 'Đã đặt {count, plural, other {# buổi}}.',
     awaitingApproval:
       'Huấn luyện viên sẽ sớm duyệt tài khoản của bạn. Bạn có thể đặt chỗ sau khi được duyệt.',
