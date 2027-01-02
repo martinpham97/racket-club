@@ -6,6 +6,7 @@ import {
   missingKeys,
   pickLocale,
   placeholderMismatches,
+  renderKey,
 } from './index';
 
 describe('core translations', () => {
@@ -47,5 +48,23 @@ describe('helpers', () => {
     expect(pickLocale('en_AU')).toBe('en');
     expect(pickLocale('fr-FR')).toBe('en');
     expect(pickLocale(undefined, 'vi')).toBe('vi');
+  });
+});
+
+describe('renderKey', () => {
+  it('fills a message in the student language, with ICU plurals', () => {
+    expect(
+      renderKey(
+        coreMessages.vi,
+        'notifications.message.paymentReceived.body',
+        {
+          amount: '$25.00',
+          reference: 'RC-0001',
+        },
+        'vi',
+      ),
+    ).toBe('Đã nhận $25.00 cho hóa đơn RC-0001. Cảm ơn bạn!');
+    expect(renderKey(coreMessages.en, 'nav.inbox', { count: 3 }, 'en')).toBe('Inbox (3 new)');
+    expect(renderKey(coreMessages.en, 'notifications.missing', {}, 'en')).toBeNull();
   });
 });

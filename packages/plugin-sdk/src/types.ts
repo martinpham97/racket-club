@@ -54,10 +54,19 @@ export interface PluginStore {
   transact(writes: StoreWrite[]): Promise<TransactResult>;
 }
 
+/**
+ * Text from the plugin's own `i18n` catalog (`key` without the plugin id), filled in with ICU
+ * in the student's language, e.g. `{ key: 'levelUp.title', values: { level: 3 } }`.
+ */
+export interface MessageKey {
+  key: string;
+  values?: Record<string, string | number>;
+}
+
 export interface OutboundMessage {
   type: string; // e.g. 'stringing.ready'
-  title: LocalizedText | string;
-  body: LocalizedText | string;
+  title: MessageKey | LocalizedText | string;
+  body: MessageKey | LocalizedText | string;
   url?: string;
   urgent?: boolean;
 }

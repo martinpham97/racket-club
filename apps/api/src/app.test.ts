@@ -6,6 +6,7 @@ import themeCourt from '../../../plugins/theme-court/src/index';
 import { createApp } from './app';
 import { declaresAccess, mockAuth } from './auth';
 import type { GoogleSetup } from './google-sign-in';
+import { memoryInboxStore } from './inbox-store';
 import { memoryScheduleStore } from './schedule-store';
 import { memorySettingsStore } from './settings-store';
 import { memoryUserStore } from './users';
@@ -42,6 +43,7 @@ const make = (env: Record<string, string> = {}, extra: { googleSetup?: GoogleSet
     settings: memorySettingsStore(),
     users: memoryUserStore(),
     ...((store) => ({ schedule: store, bookings: store }))(memoryScheduleStore()),
+    inbox: memoryInboxStore(),
     clock: fixedClock('2026-12-01T00:00:00.000Z'),
     auth: mockAuth,
     env,
@@ -480,12 +482,14 @@ describe('booking', () => {
   async function setup(capacity = 12) {
     const clock = fixedClock('2026-12-01T00:00:00.000Z');
     const store = memoryScheduleStore();
+    const inbox = memoryInboxStore();
     const app = createApp({
       plugins: [],
       settings: memorySettingsStore(),
       users: memoryUserStore(),
       schedule: store,
       bookings: store,
+      inbox,
       clock,
       auth: mockAuth,
       env: {},
@@ -513,7 +517,17 @@ describe('booking', () => {
         past: unknown[];
       };
     const slots = created.sessions.map((s) => s.slot);
-    return { clock, send, classId: created.class.classId, slots, sessions, book, cancel, mine };
+    return {
+      clock,
+      send,
+      inbox,
+      classId: created.class.classId,
+      slots,
+      sessions,
+      book,
+      cancel,
+      mine,
+    };
   }
 
   it('lets a student book, see it, and cancel before the cut-off', async () => {
@@ -626,6 +640,38 @@ describe('booking', () => {
 
     const bad = await t.send(owner, 'PUT', '/admin/settings/booking', { cancelCutoffHours: -1 });
     expect((await bad.json()) as unknown).toMatchObject({ error: 'invalid' });
+  });
+
+  it('shows a student only their own inbox, and what is new since they last read it', async () => {
+    const t = await setup();
+    const linh = person('linh');
+    const message = (id: string, sentAt: string) => ({
+      messageId: id,
+      sentAt,
+      type: 'session.cancelled',
+      title: 'Session cancelled',
+      body: 'Squad on Tue is cancelled.',
+      url: '/bookings',
+    });
+    await t.inbox.deliver('default', 'linh', message('m1', '2026-12-01T01:00:00.000Z'));
+    await t.inbox.deliver('default', 'linh', message('m2', '2026-12-01T02:00:00.000Z'));
+    await t.inbox.deliver('default', 'sam', message('m3', '2026-12-01T03:00:00.000Z'));
+    const inbox = async () => (await t.send(linh, 'GET', '/me/inbox')).json();
+
+    expect(await inbox()).toMatchObject({
+      unread: 2,
+      seenAt: null,
+      timeZone: 'Australia/Sydney',
+      messages: [{ messageId: 'm2' }, { messageId: 'm1' }],
+    });
+    const seen = (upTo: unknown) => t.send(linh, 'POST', '/me/inbox/seen', { upTo });
+    expect((await seen('yesterday')).status).toBe(400);
+    expect((await seen('2026-12-01T01:00:00.000Z')).status).toBe(204);
+    expect(await inbox()).toMatchObject({ unread: 1, seenAt: '2026-12-01T01:00:00.000Z' });
+    // Another tab that read less can't make messages new again.
+    await seen('2026-12-01T02:00:00.000Z');
+    await seen('2026-12-01T00:00:00.000Z');
+    expect(await inbox()).toMatchObject({ unread: 0, seenAt: '2026-12-01T02:00:00.000Z' });
   });
 
   describe('invoices', () => {

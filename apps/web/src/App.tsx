@@ -13,6 +13,7 @@ import { GoogleSetup } from './GoogleSetup';
 import { setLocale } from './i18n';
 import { MockSignIn } from './MockSignIn';
 import { Onboarding } from './Onboarding';
+import { Inbox, InboxLink } from './student/Inbox';
 import { InvoicePage, Invoices } from './student/Invoices';
 import { MyBookings } from './student/MyBookings';
 import { Sessions } from './student/Sessions';
@@ -117,6 +118,7 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
             <Route path="/bookings" element={<MyBookings />} />
             <Route path="/payments" element={<Invoices />} />
             <Route path="/payments/:invoiceId" element={<InvoicePage />} />
+            <Route path="/inbox" element={<Inbox />} />
             <Route path="/admin/schedule" element={admin(<ScheduleList canEdit={isOwner} />)} />
             <Route path="/admin/schedule/new" element={admin(<NewClass />, true)} />
             <Route
@@ -164,7 +166,11 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
         <Link to="/sessions">{t('nav.sessions')}</Link>
         <Link to="/bookings">{t('nav.bookings')}</Link>
         <Link to="/payments">{t('nav.payments')}</Link>
-        <a href="/inbox">{t('nav.inbox')}</a>
+        {me && !me.needsOnboarding ? (
+          <InboxLink />
+        ) : (
+          <Link to="/inbox">{t('nav.inbox', { count: 0 })}</Link>
+        )}
         <a href="/profile">{t('nav.profile')}</a>
         {isStaff && <Link to="/admin/schedule">{t('nav.admin')}</Link>}
       </nav>

@@ -2,6 +2,7 @@ import type { Clock, DomainEvent } from '@racket-club/core';
 import type { HookFailure, Logger } from '@racket-club/plugin-sdk';
 import type { Db } from '../data/client';
 import { dynamoIdempotencyStore } from '../data/idempotency';
+import { type NotifierDeps, notifyCoreEvent } from '../notifier';
 import { type AnyPlugin, registryFor } from '../plugins';
 import type { SettingsStore } from '../settings-store';
 import { domainEventsFrom, type StreamRecord } from './from-stream';
@@ -15,6 +16,7 @@ export interface EventDeps {
   clock: Clock;
   publish: Publish;
   log: Logger;
+  notifier: NotifierDeps;
 }
 
 /** Publisher: table changes (stream records) become domain events on the bus. */
@@ -57,6 +59,8 @@ export async function handleDomainEvent(
       error: f.error instanceof Error ? f.error.message : String(f.error),
     });
   }
+  // After the hooks: if this throws, the message comes back and the (already done) hooks skip.
+  await notifyCoreEvent(event, deps.notifier);
   return failures;
 }
 

@@ -483,6 +483,56 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
+  /**
+   * A message in a student's inbox, already in their language. Created on condition it doesn't
+   * exist (the id comes from the event that caused it, so a retried event delivers it once);
+   * the table's TTL removes it after `INBOX_KEEP_DAYS`.
+   */
+  const inboxMessage = new Entity(
+    {
+      model: { entity: 'inboxMessage', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        userId: { type: 'string', required: true, readOnly: true },
+        messageId: { type: 'string', required: true, readOnly: true },
+        sentAt: { type: 'string', required: true, readOnly: true },
+        type: { type: 'string', required: true, readOnly: true },
+        title: { type: 'string', required: true, readOnly: true },
+        body: { type: 'string', required: true, readOnly: true },
+        url: { type: 'string', readOnly: true },
+        /** Epoch seconds, for the table's TTL. */
+        expiresAt: { type: 'number', required: true, readOnly: true },
+      },
+      indexes: {
+        byUser: {
+          pk: key('pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          // Sent time first, so a query reads the newest first.
+          sk: key('sk', 'INBOX#${sentAt}#${messageId}', ['sentAt', 'messageId']),
+        },
+      },
+    },
+    config,
+  );
+
+  /** How far the student has read their inbox: messages sent after `seenAt` are new. */
+  const inboxSeen = new Entity(
+    {
+      model: { entity: 'inboxSeen', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        userId: { type: 'string', required: true, readOnly: true },
+        seenAt: { type: 'string', required: true },
+      },
+      indexes: {
+        byUser: {
+          pk: key('pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          sk: key('sk', 'SEEN#INBOX', []),
+        },
+      },
+    },
+    config,
+  );
+
   return new Service(
     {
       settings,
@@ -498,6 +548,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
       creditEntry,
       pack,
       packHolding,
+      inboxMessage,
+      inboxSeen,
     },
     config,
   );

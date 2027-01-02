@@ -1,3 +1,4 @@
+import { IntlMessageFormat } from 'intl-messageformat';
 import en from './en';
 import vi from './vi';
 
@@ -68,4 +69,21 @@ export function pickLocale(requested: string | undefined | null, fallback: Local
   return (SUPPORTED_LOCALES as readonly string[]).includes(short ?? '')
     ? (short as Locale)
     : fallback;
+}
+
+export type MessageValues = Record<string, string | number>;
+
+/**
+ * The text under `key` in a (nested) catalog, filled in with ICU (`{count, plural, ...}`).
+ * Null when the catalog has no such key, so the caller can fall back or report it.
+ */
+export function renderKey(
+  catalog: Record<string, unknown>,
+  key: string,
+  values: MessageValues,
+  locale: Locale,
+): string | null {
+  const template = flatten(catalog)[key];
+  if (template === undefined) return null;
+  return String(new IntlMessageFormat(template, locale).format(values));
 }

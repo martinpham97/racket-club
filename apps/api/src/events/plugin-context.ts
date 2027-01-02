@@ -8,6 +8,7 @@ import type {
 } from '@racket-club/plugin-sdk';
 import type { Db } from '../data/client';
 import { dynamoPluginStore } from '../data/plugin-store';
+import { deliver, type NotifierDeps } from '../notifier';
 import { type Publish, pluginSource } from './publish';
 
 export interface ContextDeps {
@@ -15,6 +16,7 @@ export interface ContextDeps {
   clock: Clock;
   publish: Publish;
   log: Logger;
+  notifier: Pick<NotifierDeps, 'users' | 'inbox' | 'log'>;
 }
 
 /**
@@ -33,6 +35,7 @@ export function pluginContextsFor(event: DomainEvent, deps: ContextDeps): Contex
       error: (msg, data) => deps.log.error(`[${plugin.id}] ${msg}`, data),
     };
     let emitted = 0;
+    let notified = 0;
     return {
       pluginId: plugin.id,
       tenantId: event.tenantId,
@@ -43,8 +46,22 @@ export function pluginContextsFor(event: DomainEvent, deps: ContextDeps): Contex
       store: dynamoPluginStore(deps.db, event.tenantId, plugin.id),
       async notify(userId, message) {
         need('notifications:send');
-        // Delivery (Web Push and the inbox) arrives with the notifier in Phase 1.
-        log.info('notification', { userId, type: message.type });
+        notified += 1;
+        // Keys are looked up in the plugin's own translations, in the student's language.
+        const catalog = async (locale: 'en' | 'vi') =>
+          (await (plugin.i18n?.[locale] ?? plugin.i18n?.en)?.()) ?? {};
+        await deliver(
+          deps.notifier,
+          event.tenantId,
+          userId,
+          {
+            ...message,
+            // From the triggering event, so a retried hook delivers the same message once.
+            messageId: `${event.id}/${plugin.id}/notify-${notified}`,
+            sentAt: event.occurredAt,
+          },
+          catalog,
+        );
       },
       async emit(name, payload) {
         need('events:emit');

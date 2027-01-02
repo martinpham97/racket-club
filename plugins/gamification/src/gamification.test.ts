@@ -153,6 +153,11 @@ describe('gamification hooks', () => {
 
     expect(await balanceOf(ctx.store, 'u1')).toEqual({ xp: 55, coins: 5, level: 1 });
     expect(ctx.sent).toHaveLength(1);
+    expect(ctx.sent[0]?.message).toMatchObject({
+      type: 'gamification.level_up',
+      title: { key: 'levelUp.title', values: { level: 1 } },
+      body: { key: 'levelUp.body' },
+    });
     expect(ctx.emitted).toEqual([
       { name: 'gamification.level_up', payload: { userId: 'u1', level: 1 } },
     ]);
