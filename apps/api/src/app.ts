@@ -11,12 +11,14 @@ import {
   checkCancel,
   generateSessions,
   isPastDue,
+  packState,
   parseAttendanceTicks,
   parseBookingRules,
   parseClassEdit,
   parseClassTemplate,
   parseLedgerForm,
   parseOnboarding,
+  parsePackForm,
   parsePaymentDetails,
   parseSessionTime,
   planSchedule,
@@ -605,6 +607,90 @@ export function createApp(deps: AppDeps) {
     requireRole('owner'),
     ledgerRoute(-1),
   );
+
+  // ---- Class packs --------------------------------------------------------------------
+
+  app.get('/admin/packs', requireRole('owner'), async (c) =>
+    c.json(await deps.bookings.listPacks(c.get('tenantId'))),
+  );
+
+  app.post('/admin/packs', requireRole('owner'), async (c) => {
+    const tenantId = c.get('tenantId');
+    const parsed = parsePackForm(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    const { currency } = resolveBranding(await deps.settings.getBranding(tenantId), deps.env);
+    const pack = {
+      ...parsed.value,
+      packId: randomUUID(),
+      coachId: (c.get('user') as AuthUser).id,
+      currency,
+      createdAt: clock.now().toISOString(),
+    };
+    await deps.bookings.createPack(tenantId, pack);
+    return c.json(pack, 201);
+  });
+
+  // Changes what later buyers get; packs already bought keep what they were.
+  app.put('/admin/packs/:packId', requireRole('owner'), async (c) => {
+    const parsed = parsePackForm(await c.req.json().catch(() => null));
+    if (parsed.kind === 'invalid') return c.json({ error: 'invalid', fields: parsed.fields }, 400);
+    const result = await deps.bookings.updatePack(c.get('tenantId'), {
+      ...parsed.value,
+      packId: c.req.param('packId'),
+    });
+    if (result.kind === 'rejected') return c.json({ error: 'not-found' }, 404);
+    return c.json(parsed.value);
+  });
+
+  // Packs on sale, and the student's own: where each stands, from its invoice and expiry.
+  app.get('/packs', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const userId = (c.get('user') as AuthUser).id;
+    const [all, mine, invoices, branding] = await Promise.all([
+      deps.bookings.listPacks(tenantId),
+      deps.bookings.packsOf(tenantId, userId),
+      deps.bookings.invoicesOf(tenantId, userId),
+      deps.settings.getBranding(tenantId),
+    ]);
+    const { timezone } = resolveBranding(branding, deps.env);
+    const status = new Map(invoices.map((i) => [i.invoiceId, i.status]));
+    const now = clock.now();
+    return c.json({
+      forSale: all.filter((p) => p.active).map(({ coachId: _, createdAt: _c, ...p }) => p),
+      mine: mine.map((h) => ({
+        ...h,
+        state: packState(h, status.get(h.invoiceId) === 'paid', now),
+      })),
+      timeZone: timezone,
+    });
+  });
+
+  // The client picks the holding id, so a double tap or a resend buys one pack.
+  app.post('/packs/:packId/buy', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    if (typeof body.holdingId !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(body.holdingId)) {
+      return c.json({ error: 'invalid', fields: ['holdingId'] }, 400);
+    }
+    if (!(await mayBook(c))) return c.json({ error: 'awaiting-approval' }, 409);
+    const result = await deps.bookings.buyPack(tenantId, (c.get('user') as AuthUser).id, {
+      packId: c.req.param('packId'),
+      holdingId: body.holdingId,
+      invoiceId: randomUUID(),
+      referencePrefix: await prefixFor(tenantId),
+      now: clock.now().toISOString(),
+    });
+    if (result.kind === 'rejected') {
+      return c.json({ error: result.reason }, result.reason === 'not-found' ? 404 : 409);
+    }
+    return c.json(
+      {
+        holding: result.holding,
+        invoice: { invoiceId: result.holding.invoiceId, reference: result.reference },
+      },
+      result.kind === 'bought' ? 201 : 200,
+    );
+  });
 
   // Credit paid back to a student who won't use it: the coach's call, like any refund.
   app.post('/admin/students/:userId/credit/refunds', requireRole('owner'), async (c) => {

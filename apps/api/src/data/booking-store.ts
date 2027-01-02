@@ -14,6 +14,7 @@ import {
 } from './bookings';
 import type { DataService } from './entities';
 import { creditOf, invoicesOf, ledgerOf, recordLedgerEntry, refundCredit } from './invoices';
+import { buyPack, createPack, listPacks, packsOf, updatePack } from './packs';
 import { toSession } from './schedule-store';
 
 type BookingItem = Awaited<ReturnType<typeof bookingsOf>>[number];
@@ -52,6 +53,11 @@ export function dynamoBookingStore(data: DataService): BookingStore {
     refundCredit: (tenantId, userId, refund) => refundCredit(data, tenantId, userId, refund),
     settleCancelledSession: (tenantId, classId, slot, now) =>
       settleCancelledSession(data, { tenantId, classId, slot, now }),
+    listPacks: (tenantId) => listPacks(data, tenantId),
+    createPack: (tenantId, pack) => createPack(data, tenantId, pack),
+    updatePack: (tenantId, pack) => updatePack(data, tenantId, pack),
+    buyPack: (tenantId, userId, input) => buyPack(data, tenantId, userId, input),
+    packsOf: (tenantId, userId) => packsOf(data, tenantId, userId),
     async bookingsOf(tenantId, userId) {
       return (await bookingsOf(data, tenantId, userId)).map(toBooking);
     },

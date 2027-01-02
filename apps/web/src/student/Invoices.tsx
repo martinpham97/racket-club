@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api } from '../api';
 import { formatWhen, useLang } from '../format';
+import { PacksCard } from './Packs';
 
 /** An invoice as `/api/me/invoices` returns it. */
 interface InvoiceView {
@@ -176,6 +177,7 @@ export function Invoices() {
   return (
     <div className="rc-stack">
       <CreditCard credit={view.credit} />
+      <PacksCard />
       <section className="rc-card" data-testid="invoices">
         <h2>{t('payments.title')}</h2>
         {invoices.length === 0 && <p>{t('payments.empty')}</p>}

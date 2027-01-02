@@ -26,7 +26,7 @@ export type TxEntities = Parameters<Parameters<DataService['transaction']['write
 interface StoredLine {
   description: string;
   amountCents: number;
-  sourceKind: 'session' | 'term' | 'plugin' | 'cancelled';
+  sourceKind: 'session' | 'term' | 'plugin' | 'cancelled' | 'pack';
   sourceRef: string;
   sessions?: number;
 }

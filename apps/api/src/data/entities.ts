@@ -291,7 +291,7 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
               description: { type: 'string', required: true },
               amountCents: { type: 'number', required: true },
               sourceKind: {
-                type: ['session', 'term', 'plugin', 'cancelled'] as const,
+                type: ['session', 'term', 'plugin', 'cancelled', 'pack'] as const,
                 required: true,
               },
               sourceRef: { type: 'string', required: true },
@@ -422,6 +422,63 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
     config,
   );
 
+  /** A class pack the coach sells (core PackForm). */
+  const pack = new Entity(
+    {
+      model: { entity: 'pack', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        packId: { type: 'string', required: true, readOnly: true },
+        coachId: { type: 'string', required: true },
+        name: { type: 'string', required: true },
+        nameVi: { type: 'string' },
+        sessions: { type: 'number', required: true },
+        priceCents: { type: 'number', required: true },
+        currency: { type: 'string', required: true },
+        validityDays: { type: 'number', required: true },
+        active: { type: 'boolean', required: true },
+        createdAt: { type: 'string', required: true, readOnly: true },
+      },
+      indexes: {
+        byTenant: {
+          pk: key('pk', 'T#${tenantId}#PACKS', ['tenantId']),
+          sk: key('sk', 'PACK#${packId}', ['packId']),
+        },
+      },
+    },
+    config,
+  );
+
+  /**
+   * A pack a student bought: what it was when they bought it (later edits to the pack don't
+   * change it), its invoice, and the sessions left. Usable once that invoice is paid.
+   */
+  const packHolding = new Entity(
+    {
+      model: { entity: 'packHolding', version: '1', service: SERVICE },
+      attributes: {
+        tenantId,
+        userId: { type: 'string', required: true, readOnly: true },
+        holdingId: { type: 'string', required: true, readOnly: true },
+        packId: { type: 'string', required: true, readOnly: true },
+        name: { type: 'string', required: true, readOnly: true },
+        nameVi: { type: 'string', readOnly: true },
+        sessionsTotal: { type: 'number', required: true, readOnly: true },
+        sessionsLeft: { type: 'number', required: true },
+        invoiceId: { type: 'string', required: true, readOnly: true },
+        boughtAt: { type: 'string', required: true, readOnly: true },
+        expiresAt: { type: 'string', required: true, readOnly: true },
+      },
+      indexes: {
+        byUser: {
+          pk: key('pk', 'T#${tenantId}#USER#${userId}', ['tenantId', 'userId']),
+          sk: key('sk', 'HOLDING#${holdingId}', ['holdingId']),
+        },
+      },
+    },
+    config,
+  );
+
   return new Service(
     {
       settings,
@@ -435,6 +492,8 @@ export function createEntities(client: DynamoDBDocumentClient, table: string) {
       ledgerEntry,
       credit,
       creditEntry,
+      pack,
+      packHolding,
     },
     config,
   );

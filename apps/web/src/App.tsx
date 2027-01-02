@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Route, Routes } from 'react-router';
+import { Packs } from './admin/Packs';
 import { Roster } from './admin/Roster';
 import { ClassPage, NewClass, ScheduleList } from './admin/Schedule';
 import { StudentPayments } from './admin/StudentPayments';
@@ -122,6 +123,7 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
               element={admin(<ClassPage canEdit={isOwner} />)}
             />
             <Route path="/admin/schedule/:classId/sessions/:slot" element={admin(<Roster />)} />
+            <Route path="/admin/packs" element={admin(<Packs />, true)} />
             <Route
               path="/admin/students/:userId/payments"
               element={admin(<StudentPayments canRefund={isOwner} />)}

@@ -125,6 +125,36 @@ export type CreditRefundResult =
   | { kind: 'recorded' | 'replayed'; balanceCents: number }
   | { kind: 'rejected'; reason: 'more-than-credit' };
 
+/** A class pack the coach sells. */
+export interface PackRecord {
+  packId: string;
+  coachId: string;
+  name: { en: string; vi: string | null };
+  sessions: number;
+  priceCents: number;
+  currency: string;
+  validityDays: number;
+  active: boolean;
+  createdAt: string;
+}
+
+/** A pack a student bought, as it was when they bought it. */
+export interface PackHoldingRecord {
+  holdingId: string;
+  packId: string;
+  name: { en: string; vi: string | null };
+  sessionsTotal: number;
+  sessionsLeft: number;
+  invoiceId: string;
+  boughtAt: string;
+  expiresAt: string;
+}
+
+export type BuyPackResult =
+  /** `replayed`: a pack with this holding id was already bought; nothing changed. */
+  | { kind: 'bought' | 'replayed'; holding: PackHoldingRecord; reference: string }
+  | { kind: 'rejected'; reason: 'not-found' | 'not-on-sale' };
+
 /** What happened to one attendance tick. */
 export interface TickOutcome {
   userId: string;
@@ -205,6 +235,31 @@ export interface BookingStore {
   ): Promise<void>;
   /** Pay credit back: the entry and the lower balance, both or neither. */
   refundCredit(tenantId: string, userId: string, refund: CreditRefund): Promise<CreditRefundResult>;
+  /** Every class pack, on sale or not. */
+  listPacks(tenantId: string): Promise<PackRecord[]>;
+  createPack(tenantId: string, pack: PackRecord): Promise<void>;
+  /** Change a pack for future purchases; packs already bought keep what they were. */
+  updatePack(
+    tenantId: string,
+    pack: Omit<PackRecord, 'coachId' | 'currency' | 'createdAt'>,
+  ): Promise<{ kind: 'saved' } | { kind: 'rejected'; reason: 'not-found' }>;
+  /**
+   * Buy a pack: the student's pack and its invoice (paid from credit as far as it goes), both or
+   * neither. The client picks `holdingId`, so a double tap buys one.
+   */
+  buyPack(
+    tenantId: string,
+    userId: string,
+    input: {
+      packId: string;
+      holdingId: string;
+      invoiceId: string;
+      referencePrefix: string;
+      now: string;
+    },
+  ): Promise<BuyPackResult>;
+  /** The packs the user bought, newest first. */
+  packsOf(tenantId: string, userId: string): Promise<PackHoldingRecord[]>;
   /** The user's own bookings, in start order. */
   bookingsOf(tenantId: string, userId: string): Promise<BookingRecord[]>;
   /** Everyone booked into one session. */
