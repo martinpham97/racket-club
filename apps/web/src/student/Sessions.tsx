@@ -75,8 +75,11 @@ export function Sessions({ awaitingApproval }: { awaitingApproval: boolean }) {
 
   const book = (s: SessionCard) =>
     run(async () => {
-      await api('/bookings', { method: 'POST', body: where(s) });
-      return t('sessions.bookedMessage');
+      const done = await api<{ pack: string | null }>('/bookings', {
+        method: 'POST',
+        body: where(s),
+      });
+      return t(done.pack ? 'sessions.bookedWithPackMessage' : 'sessions.bookedMessage');
     });
   const where = (s: SessionCard) => JSON.stringify({ classId: s.classId, slot: s.slot });
   const joinWaitlist = (s: SessionCard) =>

@@ -34,8 +34,8 @@ const toBooking = (b: BookingItem): BookingRecord => ({
 
 export function dynamoBookingStore(data: DataService): BookingStore {
   return {
-    book: (tenantId, userId, seats, createdAt, invoice) =>
-      bookSeats(data, { tenantId, userId, createdAt, seats, invoice }),
+    book: (tenantId, userId, seats, createdAt, invoice, pack) =>
+      bookSeats(data, { tenantId, userId, createdAt, seats, invoice, pack }),
     cancel: (tenantId, userId, classId, slot, now, promotionInvoice) =>
       cancelOwnBooking(data, { tenantId, userId, classId, slot, now, promotionInvoice }),
     joinWaitlist: (tenantId, userId, classId, slot, joinedAt) =>

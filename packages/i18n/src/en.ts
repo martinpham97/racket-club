@@ -88,6 +88,7 @@ export default {
     termHint: 'Every session of the class still open. If one is full, nothing is booked.',
     bookTerm: 'Book the whole term',
     bookedMessage: 'Booked. You can find it in My bookings.',
+    bookedWithPackMessage: 'Booked with a session from your class pack.',
     termBookedMessage: '{count, plural, one {# session} other {# sessions}} booked.',
     awaitingApproval: 'Your coach will approve your account soon. You can book once they do.',
     errors: {

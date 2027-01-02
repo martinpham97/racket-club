@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { cancelledSessionDescription, cancelSessionLine } from '@racket-club/core';
-import type { InvoiceDraft, PromotionInvoice } from '../booking-store';
+import type { InvoiceDraft, PackUse, PromotionInvoice } from '../booking-store';
 import type { DataService } from './entities';
 import { sessionIdOf } from './entities';
 import {
@@ -31,7 +31,8 @@ export type BookSeatsResult =
     }
   | {
       kind: 'rejected';
-      reason: 'full' | 'already-booked' | 'unavailable';
+      /** `pack-unavailable`: the pack was used up, expired or refunded meanwhile. */
+      reason: 'full' | 'already-booked' | 'unavailable' | 'pack-unavailable';
       /** The seat that was refused; nothing was booked. */
       classId: string;
       slot: string;
@@ -61,12 +62,17 @@ export async function bookSeats(
     createdAt: string;
     seats: Seat[];
     invoice?: InvoiceDraft | null;
+    pack?: PackUse | null;
   },
 ): Promise<BookSeatsResult> {
   const { tenantId, userId, seats } = input;
   const draft = input.invoice ?? null;
+  const pack = input.pack ?? null;
   if (seats.length === 0 || seats.length > MAX_SEATS) {
     throw new Error(`A booking takes 1 to ${MAX_SEATS} seats, not ${seats.length}`);
+  }
+  if (pack && (draft || seats.length !== 1)) {
+    throw new Error('A pack pays for one seat, and no invoice goes with it');
   }
 
   for (let attempt = 1; ; attempt++) {
@@ -94,10 +100,29 @@ export async function bookSeats(
               startsAt: s.startsAt,
               venue: s.venue,
               ...(draft && { invoiceId: draft.invoiceId }),
+              ...(pack && { packHoldingId: pack.holdingId }),
               createdAt: input.createdAt,
             })
             .commit(),
         ]),
+        // A session from the pack: on condition there is one left, it hasn't expired, and its
+        // invoice is (still) paid.
+        ...(pack
+          ? [
+              tx.packHolding
+                .patch({ tenantId, userId, holdingId: pack.holdingId })
+                .subtract({ sessionsLeft: 1 })
+                .where(
+                  (a, op) =>
+                    `${op.gt(a.sessionsLeft, 0)} AND ${op.gt(a.expiresAt, input.createdAt)}`,
+                )
+                .commit(),
+              tx.invoice
+                .check({ tenantId, userId, invoiceId: pack.invoiceId })
+                .where((a, op) => op.eq(a.status, 'paid'))
+                .commit(),
+            ]
+          : []),
         ...(draft
           ? invoiceWrites(tx, {
               tenantId,
@@ -124,6 +149,15 @@ export async function bookSeats(
     // Built with flatMap, so ElectroDB can't type each result; each one carries a `code`.
     const codes = (results as Array<{ code: string }>).map((r) => r.code);
     const failed = codes.indexOf('ConditionalCheckFailed');
+    if (pack && failed >= seats.length * 2) {
+      const seat = seats[0] as Seat;
+      return {
+        kind: 'rejected',
+        reason: 'pack-unavailable',
+        classId: seat.classId,
+        slot: seat.slot,
+      };
+    }
     // Past the seats: the reference was taken, or a parallel booking used the credit. Draw
     // another reference, read the credit again and try again.
     if (failed >= seats.length * 2 && attempt < MAX_ATTEMPTS) continue;
@@ -152,7 +186,7 @@ export interface BookSeatInput extends Seat {
 
 export type BookSeatResult =
   | { kind: 'booked'; sessionId: string; bookingId: string }
-  | { kind: 'rejected'; reason: 'full' | 'already-booked' | 'unavailable' };
+  | { kind: 'rejected'; reason: 'full' | 'already-booked' | 'unavailable' | 'pack-unavailable' };
 
 /** Take one seat (see bookSeats). */
 export async function bookSeat(data: DataService, input: BookSeatInput): Promise<BookSeatResult> {
@@ -201,6 +235,42 @@ const billingOnCancel = (
   );
 
 /**
+ * Give a cancelled session back to the pack it was paid with, once: the booking is marked on
+ * condition it wasn't already, in the same write.
+ */
+export async function returnToPack(
+  data: DataService,
+  tenantId: string,
+  booking: { sessionId: string; userId: string; packHoldingId?: string },
+) {
+  const { sessionId, userId, packHoldingId } = booking;
+  if (!packHoldingId) return;
+  for (let attempt = 1; ; attempt++) {
+    const { canceled, data: results } = await data.transaction
+      .write((tx) => [
+        tx.booking
+          .patch({ tenantId, sessionId, userId })
+          .set({ packReturned: true })
+          .where(
+            (a, op) => `${op.notExists(a.packReturned)} AND ${op.eq(a.sessionCancelled, true)}`,
+          )
+          .commit(),
+        tx.packHolding
+          .patch({ tenantId, userId, holdingId: packHoldingId })
+          .add({ sessionsLeft: 1 })
+          .commit(),
+      ])
+      .go();
+    // Done, or the condition failed because another run returned it first.
+    if (!canceled || !results.some((r) => r.code === 'TransactionConflict')) return;
+    if (attempt >= MAX_ATTEMPTS) {
+      throw new Error(`Returning ${sessionId} to pack ${packHoldingId} kept conflicting`);
+    }
+    await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
+  }
+}
+
+/**
  * After the coach cancels a session: take it off each booked student's invoice, crediting what
  * they paid for it. One transaction per student, as a session's roster with credit moves would
  * not fit in one; each is guarded by the invoice's version and keyed by the booking, so running
@@ -220,6 +290,9 @@ export async function settleCancelledSession(
   const className = { en: cls.data.name };
   const timeZone = cls.data.timeZone;
   for (const booking of bookings) {
+    if (booking.packHoldingId && !booking.packReturned) {
+      await returnToPack(data, tenantId, booking);
+    }
     // The coach called it off: a whole term's student gets that session's share back too.
     const coachCancel = {
       description: cancelledSessionDescription({ name: className, timeZone }, booking.startsAt),
@@ -346,6 +419,15 @@ export async function cancelOwnBooking(
                 )
                 .commit(),
             ]),
+        // Paid with a pack: the session goes back to it.
+        ...(booking.packHoldingId
+          ? [
+              tx.packHolding
+                .patch({ tenantId, userId, holdingId: booking.packHoldingId })
+                .add({ sessionsLeft: 1 })
+                .commit(),
+            ]
+          : []),
         ...(invoice && billing.kind === 'changed'
           ? cancellationWrites(tx, {
               tenantId,
