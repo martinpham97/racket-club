@@ -7,6 +7,7 @@ import { createApp } from '../app';
 import { mockAuth } from '../auth';
 import { domainEventsFrom } from '../events/from-stream';
 import { streamReader } from '../events/local-loop';
+import { memoryInboxStore } from '../inbox-store';
 import { localNames } from '../local-aws';
 import { newClass } from '../schedule-store';
 import { memorySettingsStore } from '../settings-store';
@@ -223,6 +224,7 @@ describe('cancelling and moving sessions', () => {
       users: memoryUserStore(),
       schedule: store,
       bookings: dynamoBookingStore(data),
+      inbox: memoryInboxStore(),
       auth: mockAuth,
       env: {},
       clock: { now: () => new Date('2026-12-01T00:00:00.000Z') },

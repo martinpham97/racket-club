@@ -273,7 +273,7 @@ export class RacketClubStack extends Stack {
     worker.addEventSource(
       new SqsEventSource(workQueue, { batchSize: 10, reportBatchItemFailures: true }),
     );
-    table.grantReadWriteData(worker); // plugin stores and idempotency claims
+    table.grantReadWriteData(worker); // plugin stores, idempotency claims, inbox messages
     bus.grantPutEventsTo(worker); // plugins emit their own events
     for (const fn of [publisher, worker]) {
       fn.addEnvironment('TABLE_NAME', table.tableName);

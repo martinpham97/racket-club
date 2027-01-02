@@ -5,10 +5,12 @@ import { createApp } from './app';
 import { cognitoAuth, mockAuth } from './auth';
 import { dynamoBookingStore } from './data/booking-store';
 import { createDb } from './data/client';
+import { dynamoInboxStore } from './data/inbox';
 import { dynamoScheduleStore } from './data/schedule-store';
 import { dynamoSettingsStore } from './data/settings-store';
 import { dynamoUserStore } from './data/user-store';
 import { type GoogleSetup, googleSetup } from './google-sign-in';
+import { memoryInboxStore } from './inbox-store';
 import { defaultActivePlugins } from './plugins';
 import { memoryScheduleStore } from './schedule-store';
 import { memorySettingsStore } from './settings-store';
@@ -27,6 +29,7 @@ export function buildApp(env: Record<string, string | undefined> = process.env) 
     ...(data
       ? { schedule: dynamoScheduleStore(data), bookings: dynamoBookingStore(data) }
       : sharedMemory(memoryScheduleStore())),
+    inbox: data ? dynamoInboxStore(data) : memoryInboxStore(),
     googleSetup: googleSetupFromEnv(env),
     auth: local ? mockAuth : cognitoAuth,
     env,

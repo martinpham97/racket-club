@@ -42,6 +42,7 @@ import type { BookingStore, InvoiceDraft, PromotionInvoice } from './booking-sto
 import { MAX_SEATS } from './data/bookings';
 import { SYSTEM } from './data/invoices';
 import { type GoogleSetup, parseGoogleClient } from './google-sign-in';
+import type { InboxStore } from './inbox-store';
 import { type AnyPlugin, CORE_VERSION, registryFor as registryForTenant } from './plugins';
 import {
   type ClassRecord,
@@ -61,6 +62,7 @@ export interface AppDeps {
   users: UserStore;
   schedule: ScheduleStore;
   bookings: BookingStore;
+  inbox: InboxStore;
   clock?: Clock;
   /** Only in AWS: there is no Cognito locally. */
   googleSetup?: GoogleSetup;
@@ -482,6 +484,28 @@ export function createApp(deps: AppDeps) {
       ...credit,
       entries: credit.entries.map(({ note: _n, recordedBy: _b, ...e }) => e),
     });
+  });
+
+  // ---- Inbox: every message the student was sent, in their language ----------------------
+
+  app.get('/me/inbox', signedIn, async (c) => {
+    const tenantId = c.get('tenantId');
+    const [inbox, branding] = await Promise.all([
+      deps.inbox.inboxOf(tenantId, (c.get('user') as AuthUser).id),
+      deps.settings.getBranding(tenantId),
+    ]);
+    const unread = inbox.messages.filter((m) => !inbox.seenAt || m.sentAt > inbox.seenAt).length;
+    return c.json({ ...inbox, unread, timeZone: resolveBranding(branding, deps.env).timezone });
+  });
+
+  // Read up to the newest message shown; the marker only moves forward.
+  app.post('/me/inbox/seen', signedIn, async (c) => {
+    const { upTo } = (await c.req.json().catch(() => ({}))) as { upTo?: unknown };
+    if (typeof upTo !== 'string' || Number.isNaN(Date.parse(upTo))) {
+      return c.json({ error: 'invalid_time' }, 400);
+    }
+    await deps.inbox.markSeen(c.get('tenantId'), (c.get('user') as AuthUser).id, upTo);
+    return c.body(null, 204);
   });
 
   // One invoice and how to pay it. Invoices are keyed by user, so another's is never found.

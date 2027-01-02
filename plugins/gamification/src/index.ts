@@ -38,8 +38,8 @@ async function awardFor(
   }
   await ctx.notify(userId, {
     type: 'gamification.level_up',
-    title: { en: `Level ${level}!`, vi: `Cấp ${level}!` },
-    body: { en: 'New items are waiting in the shop.', vi: 'Có vật phẩm mới trong cửa hàng.' },
+    title: { key: 'levelUp.title', values: { level } },
+    body: { key: 'levelUp.body' },
     url: '/p/gamification',
   });
   await ctx.emit('gamification.level_up', { userId, level });
@@ -78,12 +78,19 @@ export default definePlugin<EarningRules>({
     'profile.tabs': { apply: (tabs) => [...tabs, { id: 'avatar', labelKey: 'gamification.tab' }] },
   },
   i18n: {
-    en: async () => ({ tab: 'Avatar and rewards', shop: 'Shop', coins: 'Coins', level: 'Level' }),
+    en: async () => ({
+      tab: 'Avatar and rewards',
+      shop: 'Shop',
+      coins: 'Coins',
+      level: 'Level',
+      levelUp: { title: 'Level {level}!', body: 'New items are waiting in the shop.' },
+    }),
     vi: async () => ({
       tab: 'Nhân vật và phần thưởng',
       shop: 'Cửa hàng',
       coins: 'Xu',
       level: 'Cấp',
+      levelUp: { title: 'Cấp {level}!', body: 'Có vật phẩm mới trong cửa hàng.' },
     }),
   },
 });

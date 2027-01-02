@@ -170,7 +170,11 @@ importers:
 
   packages/core: {}
 
-  packages/i18n: {}
+  packages/i18n:
+    dependencies:
+      intl-messageformat:
+        specifier: ^10.7.0
+        version: 10.7.18
 
   packages/plugin-sdk:
     dependencies:

@@ -9,7 +9,7 @@ export default {
     bookings: 'Lịch đã đặt',
     payments: 'Thanh toán',
     profile: 'Hồ sơ',
-    inbox: 'Hộp thư',
+    inbox: '{count, plural, =0 {Hộp thư} other {Hộp thư (# mới)}}',
     admin: 'Quản trị',
     main: 'Điều hướng chính',
   },
@@ -242,6 +242,31 @@ export default {
     enablePush: 'Bật nhắc lịch',
     iosInstall: 'Trên iPhone, nhấn Chia sẻ rồi Thêm vào Màn hình chính để nhận nhắc lịch',
     empty: 'Chưa có tin nhắn',
+    title: 'Hộp thư',
+    new: 'Mới',
+    view: 'Xem',
+    message: {
+      sessionCancelled: {
+        title: 'Buổi tập bị hủy',
+        body: '{className} vào {when} đã bị hủy.',
+      },
+      sessionMoved: {
+        title: 'Buổi tập đổi giờ',
+        body: '{className} đã chuyển từ {from} sang {to}.',
+      },
+      venueChanged: {
+        title: 'Đổi địa điểm',
+        body: '{className} vào {when} giờ tập tại {venue}.',
+      },
+      promoted: {
+        title: 'Bạn đã có chỗ',
+        body: 'Có chỗ trống: bạn đã được đặt chỗ cho {className} vào {when}.',
+      },
+      paymentReceived: {
+        title: 'Đã nhận thanh toán',
+        body: 'Đã nhận {amount} cho hóa đơn {reference}. Cảm ơn bạn!',
+      },
+    },
   },
   schedule: {
     title: 'Lịch học',

@@ -9,7 +9,7 @@ export default {
     bookings: 'My bookings',
     payments: 'Payments',
     profile: 'Profile',
-    inbox: 'Inbox',
+    inbox: '{count, plural, =0 {Inbox} other {Inbox (# new)}}',
     admin: 'Admin',
     main: 'Main',
   },
@@ -234,6 +234,31 @@ export default {
     enablePush: 'Turn on reminders',
     iosInstall: 'On iPhone, tap Share, then Add to Home Screen, to get reminders',
     empty: 'No messages yet',
+    title: 'Inbox',
+    new: 'New',
+    view: 'View',
+    message: {
+      sessionCancelled: {
+        title: 'Session cancelled',
+        body: '{className} on {when} is cancelled.',
+      },
+      sessionMoved: {
+        title: 'Session moved',
+        body: '{className} has moved from {from} to {to}.',
+      },
+      venueChanged: {
+        title: 'Venue changed',
+        body: '{className} on {when} is now at {venue}.',
+      },
+      promoted: {
+        title: "You're in",
+        body: "A spot opened up: you're booked for {className} on {when}.",
+      },
+      paymentReceived: {
+        title: 'Payment received',
+        body: '{amount} received for invoice {reference}. Thank you!',
+      },
+    },
   },
   schedule: {
     title: 'Schedule',

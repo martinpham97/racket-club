@@ -1,6 +1,7 @@
 import type { EntityItem } from 'electrodb';
 import type { Role } from '../auth';
 import { primaryRole, type UserProfile, type UserStore } from '../users';
+import { isConditionFailure } from './client';
 import type { DataService } from './entities';
 
 type Row = EntityItem<DataService['entities']['user']>;
@@ -36,11 +37,6 @@ function toProfile(row: Row): UserProfile {
     approvedAt: row.approvedAt ?? null,
   };
 }
-
-const isConditionFailure = (err: unknown) =>
-  /ConditionalCheckFailed/.test(
-    `${(err as { cause?: { name?: string } })?.cause?.name ?? ''} ${String(err)}`,
-  );
 
 export function dynamoUserStore(data: DataService): UserStore {
   const users = data.entities.user;

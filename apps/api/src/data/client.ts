@@ -15,3 +15,9 @@ export function createDb(table: string): Db {
   });
   return { client, table, data: createEntities(client, table) };
 }
+
+/** A write refused by its condition (ElectroDB wraps the SDK error, so look at both). */
+export const isConditionFailure = (err: unknown) =>
+  /ConditionalCheckFailed|conditional request failed/i.test(
+    `${(err as { cause?: { name?: string } })?.cause?.name ?? ''} ${String(err)}`,
+  );

@@ -1,5 +1,6 @@
 import { packExpiry, packInvoice } from '@racket-club/core';
 import type { BuyPackResult, InvoiceDraft, PackHoldingRecord, PackRecord } from '../booking-store';
+import { isConditionFailure } from './client';
 import type { DataService } from './entities';
 import { creditBalance, drawReference, invoiceWrites } from './invoices';
 
@@ -63,7 +64,7 @@ export async function updatePack(
     await (name.vi ? update : update.remove(['nameVi'])).go();
     return { kind: 'saved' } as const;
   } catch (err) {
-    if (/ConditionalCheckFailed|conditional request failed/i.test(String(err))) {
+    if (isConditionFailure(err)) {
       return { kind: 'rejected', reason: 'not-found' } as const;
     }
     throw err;
