@@ -916,6 +916,67 @@ describe('booking', () => {
       expect(JSON.stringify(await credit())).not.toContain('see you next term');
     });
 
+    it('sells class packs that work once paid, until they expire', async () => {
+      const t = await setup();
+      const linh = person('linh');
+      const form = { name: { en: 'Ten pack' }, sessions: 10, priceCents: 20000, validityDays: 180 };
+      expect((await t.send(staff, 'POST', '/admin/packs', form)).status).toBe(403);
+      const bad = await t.send(owner, 'POST', '/admin/packs', { ...form, sessions: 0 });
+      expect(await bad.json()).toEqual({ error: 'invalid', fields: ['sessions'] });
+      const created = await t.send(owner, 'POST', '/admin/packs', form);
+      expect(created.status).toBe(201);
+      const { packId } = (await created.json()) as { packId: string };
+      await t.send(owner, 'POST', '/admin/packs', { ...form, name: { en: 'Old' }, active: false });
+
+      type Packs = {
+        forSale: Array<{ packId: string; name: { en: string } }>;
+        mine: Array<{ state: string; sessionsLeft: number; expiresAt: string }>;
+      };
+      const packs = async () => (await (await t.send(linh, 'GET', '/packs')).json()) as Packs;
+      expect((await packs()).forSale).toEqual([
+        expect.objectContaining({ packId, name: { en: 'Ten pack', vi: null }, currency: 'AUD' }),
+      ]);
+
+      // Bought once, however often the tap is sent; it waits for its invoice to be paid.
+      const buy = (holdingId: string, id = packId) =>
+        t.send(linh, 'POST', `/packs/${id}/buy`, { holdingId });
+      const first = await buy('holding-0001');
+      expect(first.status).toBe(201);
+      const { invoice } = (await first.json()) as {
+        invoice: { invoiceId: string; reference: string };
+      };
+      expect(invoice.reference).toMatch(/^RC-\d{4}$/);
+      expect((await buy('holding-0001')).status).toBe(200);
+      expect((await buy('bad')).status).toBe(400);
+      expect((await buy('holding-0002', 'nope')).status).toBe(404);
+      const old = (await (await t.send(owner, 'GET', '/admin/packs')).json()) as Array<{
+        packId: string;
+        active: boolean;
+      }>;
+      const offSale = old.find((p) => !p.active)?.packId as string;
+      expect(await (await buy('holding-0003', offSale)).json()).toEqual({ error: 'not-on-sale' });
+      expect((await packs()).mine).toEqual([
+        expect.objectContaining({
+          state: 'awaiting-payment',
+          sessionsLeft: 10,
+          expiresAt: '2027-05-30T00:00:00.000Z',
+        }),
+      ]);
+      expect((await invoices(t, linh))[0]).toMatchObject({
+        totalCents: 20000,
+        lines: [{ description: 'Ten pack, 10 sessions' }],
+      });
+
+      await t.send(owner, 'POST', `/admin/students/linh/invoices/${invoice.invoiceId}/payments`, {
+        entryId: 'entry-0001',
+        amountCents: 20000,
+        method: 'cash',
+      });
+      expect((await packs()).mine[0]?.state).toBe('active');
+      t.clock.advance(181 * 24 * 60 * 60 * 1000);
+      expect((await packs()).mine[0]?.state).toBe('expired');
+    });
+
     it('sells a class priced per term by the whole term only, once', async () => {
       const t = await setup(5);
       await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {

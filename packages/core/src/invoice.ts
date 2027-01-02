@@ -15,8 +15,8 @@ export interface InvoiceLine {
   description: string;
   /** Negative for a `cancelled` line: a term session the coach called off, taken off the price. */
   amount: Money;
-  /** `cancelled`: ref is the session. */
-  source: { kind: 'session' | 'term' | 'plugin' | 'cancelled'; ref: string };
+  /** `cancelled`: ref is the session. `pack`: ref is the student's pack it buys. */
+  source: { kind: 'session' | 'term' | 'plugin' | 'cancelled' | 'pack'; ref: string };
   /** On a whole-term line: how many sessions it paid for, to work out one session's share. */
   sessions?: number;
 }

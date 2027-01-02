@@ -8,6 +8,8 @@ import {
   formatLocalDate,
   type GeneratedSession,
   type PricePer,
+  packExpiry,
+  packInvoice,
   parseLocalDate,
   type SkillLevel,
   statusFor,
@@ -19,6 +21,8 @@ import type {
   InvoiceDraft,
   InvoiceRecord,
   LedgerEntryRecord,
+  PackHoldingRecord,
+  PackRecord,
   PromotionInvoice,
 } from './booking-store';
 import { MAX_SEATS } from './data/bookings';
@@ -190,6 +194,9 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
   const references = new Set<string>();
   // tenant#userId -> payments and refunds, in the order recorded
   const ledger = new Map<string, LedgerEntryRecord[]>();
+  // tenant#packId -> pack; tenant#userId -> packs bought
+  const packs = new Map<string, PackRecord>();
+  const holdings = new Map<string, PackHoldingRecord[]>();
   // tenant#userId -> credit balance and its ledger
   const credits = new Map<string, { balanceCents: number; entries: CreditEntryRecord[] }>();
   const creditFor = (k: string) => {
@@ -579,6 +586,69 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
         });
       }
       return { kind: 'recorded', invoice: structuredClone(inv) };
+    },
+    async listPacks(tenantId) {
+      return [...packs.entries()]
+        .filter(([k]) => k.startsWith(`${tenantId}#`))
+        .map(([, p]) => structuredClone(p))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+    async createPack(tenantId, pack) {
+      const k = `${tenantId}#${pack.packId}`;
+      if (packs.has(k)) throw new Error(`Pack ${pack.packId} already exists`);
+      packs.set(k, structuredClone(pack));
+    },
+    async updatePack(tenantId, pack) {
+      const found = packs.get(`${tenantId}#${pack.packId}`);
+      if (!found) return { kind: 'rejected', reason: 'not-found' };
+      const { name, sessions, priceCents, validityDays, active } = pack;
+      Object.assign(found, { name: { ...name }, sessions, priceCents, validityDays, active });
+      return { kind: 'saved' };
+    },
+    async buyPack(tenantId, userId, input) {
+      const k = `${tenantId}#${userId}`;
+      const mine = holdings.get(k) ?? [];
+      const existing = mine.find((h) => h.holdingId === input.holdingId);
+      if (existing) {
+        const inv = invoices.get(k)?.find((i) => i.invoiceId === existing.invoiceId);
+        return {
+          kind: 'replayed',
+          holding: structuredClone(existing),
+          reference: inv?.reference ?? '',
+        };
+      }
+      const pack = packs.get(`${tenantId}#${input.packId}`);
+      if (!pack) return { kind: 'rejected', reason: 'not-found' };
+      if (!pack.active) return { kind: 'rejected', reason: 'not-on-sale' };
+      const holding: PackHoldingRecord = {
+        holdingId: input.holdingId,
+        packId: pack.packId,
+        name: { ...pack.name },
+        sessionsTotal: pack.sessions,
+        sessionsLeft: pack.sessions,
+        invoiceId: input.invoiceId,
+        boughtAt: input.now,
+        expiresAt: packExpiry(input.now, pack.validityDays),
+      };
+      const { reference } = raise(
+        tenantId,
+        userId,
+        {
+          invoiceId: input.invoiceId,
+          coachId: pack.coachId,
+          referencePrefix: input.referencePrefix,
+          currency: pack.currency,
+          ...packInvoice(pack, input.holdingId, pack.currency, input.now),
+        },
+        input.now,
+      );
+      holdings.set(k, [...mine, holding]);
+      return { kind: 'bought', holding: structuredClone(holding), reference };
+    },
+    async packsOf(tenantId, userId) {
+      return structuredClone(holdings.get(`${tenantId}#${userId}`) ?? []).sort((a, b) =>
+        b.boughtAt.localeCompare(a.boughtAt),
+      );
     },
     async creditOf(tenantId, userId) {
       return structuredClone(creditFor(`${tenantId}#${userId}`));

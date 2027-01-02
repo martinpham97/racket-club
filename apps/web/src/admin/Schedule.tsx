@@ -34,9 +34,14 @@ export function ScheduleList({ canEdit }: { canEdit: boolean }) {
     <section className="rc-card" data-testid="schedule">
       <h2>{t('schedule.title')}</h2>
       {canEdit ? (
-        <Link to="/admin/schedule/new" className="rc-button">
-          {t('schedule.newClass')}
-        </Link>
+        <span className="rc-actions">
+          <Link to="/admin/schedule/new" className="rc-button">
+            {t('schedule.newClass')}
+          </Link>
+          <Link to="/admin/packs" className="rc-button rc-button-secondary">
+            {t('packs.admin.open')}
+          </Link>
+        </span>
       ) : (
         <p className="rc-muted">{t('schedule.readOnly')}</p>
       )}
