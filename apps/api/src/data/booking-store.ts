@@ -13,7 +13,14 @@ import {
   waitlistOf,
 } from './bookings';
 import type { DataService } from './entities';
-import { creditOf, invoicesOf, ledgerOf, recordLedgerEntry, refundCredit } from './invoices';
+import {
+  creditOf,
+  invoicesOf,
+  invoicesWithStatus,
+  ledgerOf,
+  recordLedgerEntry,
+  refundCredit,
+} from './invoices';
 import { buyPack, createPack, listPacks, packsOf, updatePack } from './packs';
 import { toSession } from './schedule-store';
 
@@ -46,6 +53,7 @@ export function dynamoBookingStore(data: DataService): BookingStore {
     fillFromWaitlist: (tenantId, classId, slot, now, promotionInvoice) =>
       fillFromWaitlist(data, { tenantId, classId, slot, now, promotionInvoice }),
     invoicesOf: (tenantId, userId) => invoicesOf(data, tenantId, userId),
+    invoicesWithStatus: (tenantId, statuses) => invoicesWithStatus(data, tenantId, statuses),
     recordLedgerEntry: (tenantId, userId, entry) =>
       recordLedgerEntry(data, tenantId, userId, entry),
     ledgerOf: (tenantId, userId) => ledgerOf(data, tenantId, userId),

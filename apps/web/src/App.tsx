@@ -5,6 +5,7 @@ import { Packs } from './admin/Packs';
 import { Roster } from './admin/Roster';
 import { ClassPage, NewClass, ScheduleList } from './admin/Schedule';
 import { StudentPayments } from './admin/StudentPayments';
+import { Unpaid } from './admin/Unpaid';
 import { api } from './api';
 import { currentIdToken, signOut, startSignIn } from './auth/cognito';
 import type { AppConfig, Me } from './config';
@@ -124,6 +125,7 @@ export function App({ config, signInError }: { config: AppConfig; signInError?: 
             />
             <Route path="/admin/schedule/:classId/sessions/:slot" element={admin(<Roster />)} />
             <Route path="/admin/packs" element={admin(<Packs />, true)} />
+            <Route path="/admin/invoices" element={admin(<Unpaid canExport={isOwner} />)} />
             <Route
               path="/admin/students/:userId/payments"
               element={admin(<StudentPayments canRefund={isOwner} />)}

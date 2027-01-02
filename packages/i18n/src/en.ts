@@ -183,6 +183,15 @@ export default {
       moreThanCredit: "That's more than their credit.",
     },
   },
+  owed: {
+    title: 'Unpaid invoices',
+    open: 'Unpaid invoices',
+    empty: 'Nothing owed. Everyone is paid up.',
+    owing: '{amount} owing',
+    exportOwed: 'Download unpaid (CSV)',
+    exportAll: 'Download all invoices (CSV)',
+    exportFailed: "Couldn't download the file. Please try again.",
+  },
   packs: {
     title: 'Class packs',
     explain: 'A pack is a set of sessions for any class priced per session.',

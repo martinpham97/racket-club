@@ -10,6 +10,8 @@ import {
   checkBookingKind,
   checkCancel,
   generateSessions,
+  type InvoiceStatus,
+  invoicesCsv,
   isPastDue,
   packState,
   parseAttendanceTicks,
@@ -632,6 +634,55 @@ export function createApp(deps: AppDeps) {
     requireRole('owner'),
     ledgerRoute(-1),
   );
+
+  // ---- Admin: unpaid invoices and the export ---------------------------------------------
+
+  /** Invoices with their student's name and email, in the coach's timezone. */
+  async function withStudents(tenantId: string, statuses: InvoiceStatus[]) {
+    const [invoices, branding] = await Promise.all([
+      deps.bookings.invoicesWithStatus(tenantId, statuses),
+      deps.settings.getBranding(tenantId),
+    ]);
+    const ids = [...new Set(invoices.map((i) => i.userId))];
+    const people = new Map((await deps.users.getMany(tenantId, ids)).map((u) => [u.userId, u]));
+    const { timezone } = resolveBranding(branding, deps.env);
+    return {
+      timeZone: timezone,
+      invoices: invoices.map((i) => ({
+        ...i,
+        studentName: people.get(i.userId)?.name ?? '',
+        studentEmail: people.get(i.userId)?.email ?? '',
+      })),
+    };
+  }
+
+  // What is still owed, soonest due first: staff chase these at the court.
+  app.get('/admin/invoices/unpaid', coachOrStaff, async (c) => {
+    const { invoices, timeZone } = await withStudents(c.get('tenantId'), ['unpaid', 'part_paid']);
+    const now = clock.now();
+    return c.json({
+      timeZone,
+      invoices: invoices.map(({ lines: _, ...i }) => ({
+        ...i,
+        owingCents: i.totalCents - i.paidCents,
+        overdue: isPastDue(i.status, i.dueAt, now),
+      })),
+    });
+  });
+
+  // Every invoice (or only what is owed) for the coach's books, as a spreadsheet.
+  app.get('/admin/invoices/export.csv', requireRole('owner'), async (c) => {
+    const statuses: InvoiceStatus[] =
+      c.req.query('scope') === 'unpaid'
+        ? ['unpaid', 'part_paid']
+        : ['unpaid', 'part_paid', 'paid', 'overpaid', 'void'];
+    const { invoices, timeZone } = await withStudents(c.get('tenantId'), statuses);
+    const day = clock.now().toISOString().slice(0, 10);
+    return c.body(invoicesCsv(invoices, timeZone), 200, {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="invoices-${day}.csv"`,
+    });
+  });
 
   // ---- Class packs --------------------------------------------------------------------
 

@@ -724,6 +724,13 @@ export function memoryScheduleStore(): ScheduleStore & BookingStore {
     async ledgerOf(tenantId, userId) {
       return structuredClone(ledger.get(`${tenantId}#${userId}`) ?? []);
     },
+    async invoicesWithStatus(tenantId, statuses) {
+      return [...invoices.entries()]
+        .filter(([k]) => k.startsWith(`${tenantId}#`))
+        .flatMap(([, list]) => list.filter((i) => statuses.includes(i.status)))
+        .map((i) => structuredClone(i))
+        .sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.invoiceId.localeCompare(b.invoiceId));
+    },
     async invoicesOf(tenantId, userId) {
       return structuredClone(invoices.get(`${tenantId}#${userId}`) ?? []).sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt),
