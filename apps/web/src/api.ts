@@ -21,6 +21,23 @@ export function configureApi(c: AppConfig) {
  * Cognito ID token, which API Gateway verifies before the request reaches the API.
  */
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await (await apiFetch(path, init)).json()) as T;
+}
+
+/** Save a file the API sends (a CSV export) under the name it gives, signed in as for `api`. */
+export async function download(path: string) {
+  const res = await apiFetch(path);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1];
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name ?? 'export.csv';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+/** The request with the user's credentials; throws ApiError for a failed one. */
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('content-type', 'application/json');
   if (config?.auth.mode === 'cognito') {
@@ -32,5 +49,5 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const res = await fetch(`/api${path}`, { ...init, headers });
   if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
-  return (await res.json()) as T;
+  return res;
 }

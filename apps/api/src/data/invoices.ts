@@ -271,6 +271,22 @@ export async function invoicesOf(data: DataService, tenantId: string, userId: st
   return res.data.map(toInvoice).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/** Invoices across students by status (gsi2: `STATUS#<status>` / `DUE#<dueAt>#…`), soonest due first. */
+export async function invoicesWithStatus(
+  data: DataService,
+  tenantId: string,
+  statuses: InvoiceStatus[],
+) {
+  const found = await Promise.all(
+    statuses.map((status) =>
+      data.entities.invoice.query.byStatus({ tenantId, status }).go({ pages: 'all' }),
+    ),
+  );
+  return found
+    .flatMap((r) => r.data.map(toInvoice))
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.invoiceId.localeCompare(b.invoiceId));
+}
+
 /** A resend of an entry, or another write to the invoice in between, is told apart and retried. */
 const MAX_ATTEMPTS = 8;
 

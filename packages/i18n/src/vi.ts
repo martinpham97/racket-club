@@ -191,6 +191,15 @@ export default {
       moreThanCredit: 'Số tiền này lớn hơn số dư của học viên.',
     },
   },
+  owed: {
+    title: 'Hóa đơn chưa thanh toán',
+    open: 'Hóa đơn chưa thanh toán',
+    empty: 'Không ai còn nợ. Mọi người đã thanh toán đủ.',
+    owing: 'Còn nợ {amount}',
+    exportOwed: 'Tải danh sách chưa thanh toán (CSV)',
+    exportAll: 'Tải tất cả hóa đơn (CSV)',
+    exportFailed: 'Không tải được tệp. Vui lòng thử lại.',
+  },
   packs: {
     title: 'Gói buổi học',
     explain: 'Gói là một số buổi học dùng cho bất kỳ lớp nào tính giá theo buổi.',

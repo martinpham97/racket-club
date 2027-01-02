@@ -45,6 +45,7 @@ export function ScheduleList({ canEdit }: { canEdit: boolean }) {
       ) : (
         <p className="rc-muted">{t('schedule.readOnly')}</p>
       )}
+      <Link to="/admin/invoices">{t('owed.open')}</Link>
       {classes === null && <p>{t('schedule.loading')}</p>}
       {classes === 'failed' && <p className="rc-error">{t('schedule.loadFailed')}</p>}
       {Array.isArray(classes) && classes.length === 0 && <p>{t('schedule.empty')}</p>}

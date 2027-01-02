@@ -1034,6 +1034,67 @@ describe('booking', () => {
       expect(await left()).toBe(2);
     });
 
+    it('lists what is owed for staff, and exports invoices as a spreadsheet for the coach', async () => {
+      const t = await setup();
+      const [linh, sam, mai] = [person('linh'), person('sam'), person('mai')];
+      const [first, second] = t.slots as [string, string];
+      for (const p of [linh, sam, mai]) await t.send(p, 'GET', '/me');
+      await t.book(linh, second);
+      await t.book(sam, first);
+      await t.book(mai, first);
+      const idOf = async (user: string) =>
+        ((await invoices(t, person(user)))[0] as Invoice & { invoiceId: string }).invoiceId;
+      const pay = async (user: string, cents: number) =>
+        t.send(owner, 'POST', `/admin/students/${user}/invoices/${await idOf(user)}/payments`, {
+          entryId: `entry-${user}-0001`,
+          amountCents: cents,
+          method: 'cash',
+        });
+      await pay('sam', 1000);
+      await pay('mai', 2500);
+
+      expect((await t.send(linh, 'GET', '/admin/invoices/unpaid')).status).toBe(403);
+      const unpaid = (await (await t.send(staff, 'GET', '/admin/invoices/unpaid')).json()) as {
+        invoices: Array<{ studentEmail: string }>;
+      };
+      expect(unpaid).toMatchObject({
+        timeZone: 'Australia/Sydney',
+        invoices: [
+          { userId: 'sam', status: 'part_paid', owingCents: 1500, dueAt: first, overdue: false },
+          { userId: 'linh', status: 'unpaid', owingCents: 2500, dueAt: second },
+        ],
+      });
+      expect(unpaid.invoices[0]?.studentEmail).toBe('sam@example.com');
+
+      expect((await t.send(staff, 'GET', '/admin/invoices/export.csv')).status).toBe(403);
+      const CRLF = String.fromCharCode(13, 10);
+      const all = await t.send(owner, 'GET', '/admin/invoices/export.csv');
+      expect(all.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+      expect(all.headers.get('content-disposition')).toBe(
+        'attachment; filename="invoices-2026-12-01.csv"',
+      );
+      // UTF-8 with a byte order mark, so Excel reads Vietnamese names right. (text() drops it.)
+      const bytes = new Uint8Array(await all.clone().arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      const lines = (await all.text()).split(CRLF);
+      expect(lines[0]).toBe('Reference,Student,Email,Issued,Due,Status,Total,Paid,Owing,Currency');
+      // Sam and Mai are due at the same time, so only Linh's place (due last) is fixed.
+      const rows = lines.slice(1, -1).map((l) => l.split(',').slice(2).join(','));
+      expect(rows[2]).toMatch(/^linh@example.com,.*,unpaid,25.00,0.00,25.00,AUD$/);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^sam@example.com,.*,part_paid,25.00,10.00,15.00,AUD$/),
+          expect.stringMatching(/^mai@example.com,.*,paid,25.00,25.00,0.00,AUD$/),
+          expect.stringMatching(/^linh@example.com,.*,unpaid,25.00,0.00,25.00,AUD$/),
+        ]),
+      );
+      expect(rows).toHaveLength(3);
+      const owed = await (
+        await t.send(owner, 'GET', '/admin/invoices/export.csv?scope=unpaid')
+      ).text();
+      expect(owed.split(CRLF)).toHaveLength(4);
+    });
+
     it('sells a class priced per term by the whole term only, once', async () => {
       const t = await setup(5);
       await t.send(owner, 'PATCH', `/admin/classes/${t.classId}`, {

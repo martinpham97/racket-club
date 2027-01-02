@@ -217,6 +217,8 @@ export interface BookingStore {
     now: string,
     promotionInvoice: PromotionInvoice,
   ): Promise<Array<{ userId: string; bookingId: string }>>;
+  /** Every student's invoices with one of `statuses`, soonest due first. */
+  invoicesWithStatus(tenantId: string, statuses: InvoiceStatus[]): Promise<InvoiceRecord[]>;
   /** The user's invoices, newest first. */
   invoicesOf(tenantId: string, userId: string): Promise<InvoiceRecord[]>;
   /** Add a payment or refund to an invoice's ledger and update the invoice, both or neither. */

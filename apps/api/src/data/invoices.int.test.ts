@@ -488,3 +488,31 @@ describe('credit', () => {
     });
   });
 });
+
+describe('invoices by status', () => {
+  it("lists every student's invoices with the given statuses, soonest due first", async () => {
+    const c = await classWith(5);
+    const [first, second] = c.sessions as [(typeof c.sessions)[0], (typeof c.sessions)[0]];
+    await c.book('linh', [second], 'single');
+    await c.book('sam', [first], 'single');
+    await c.book('mai', [first], 'single');
+    const [mais] = await bookings.invoicesOf(c.tenantId, 'mai');
+    await bookings.recordLedgerEntry(c.tenantId, 'mai', {
+      invoiceId: mais?.invoiceId as string,
+      entryId: 'entry-0001',
+      amountCents: 2500,
+      method: 'cash',
+      note: null,
+      recordedBy: 'coach',
+      recordedAt: now,
+    });
+    const owed = await bookings.invoicesWithStatus(c.tenantId, ['unpaid', 'part_paid']);
+    expect(owed.map((i) => [i.userId, i.dueAt])).toEqual([
+      ['sam', first.startsAt],
+      ['linh', second.startsAt],
+    ]);
+    expect((await bookings.invoicesWithStatus(c.tenantId, ['paid'])).map((i) => i.userId)).toEqual([
+      'mai',
+    ]);
+  });
+});
